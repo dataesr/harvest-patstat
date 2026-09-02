@@ -1184,7 +1184,8 @@ def siren_oeb_bodacc():
 
     print("Start requests Register EPO part 1", flush=True)
     for clef in set(ep["publication_number"]):
-        dpn = get_part(clef, token)
+        clef2 = "EP" + clef
+        dpn = get_part(clef2, token)
         if len(dpn) > 0:
             dpn = dpn.astype({"sequence": str})
         liste_appln.append(dpn)
@@ -1230,7 +1231,8 @@ def siren_oeb_bodacc():
 
     print("Start requests Register EPO part 2", flush=True)
     for clef in diff:
-        dpn = get_part(clef, token)
+        clef2 = "EP" + clef
+        dpn = get_part(clef2, token)
         dpn["clef"] = clef
         dd = ep.loc[ep["publication_number"] == clef].reset_index().drop(columns=["index", "siren"]).drop_duplicates()
         dpn2 = dpn.loc[dpn["@change-gazette-num"] != "N/P"]
