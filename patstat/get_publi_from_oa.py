@@ -135,7 +135,8 @@ def fetch_openalex(dois: list, reset_cache: False) -> pd.DataFrame:
                 for item in ["author", "institutions", "raw_affiliation_strings"]:
                     if item in dic.keys():
                         del dic[item]
-                authors.append(dic)
+                # list or dict fields added by OpenAlex (e.g. observed_orcids) are not hashable: drop_duplicates fails
+                authors.append({k: v for k, v in dic.items() if not isinstance(v, (list, dict))})
 
     df = pd.DataFrame(data=authors)
     df = df.drop_duplicates().reset_index(drop=True)

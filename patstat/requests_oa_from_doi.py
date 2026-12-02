@@ -273,7 +273,8 @@ def get_infos_from_oa():
             for item in ["author", "institutions", "raw_affiliation_strings"]:
                 if item in dic.keys():
                     del dic[item]
-            authors.append(dic)
+            # list or dict fields added by OpenAlex (e.g. observed_orcids) are not hashable: drop_duplicates fails
+            authors.append({k: v for k, v in dic.items() if not isinstance(v, (list, dict))})
 
     data = pd.DataFrame(data=authors)
     data = data.drop_duplicates().reset_index(drop=True)
