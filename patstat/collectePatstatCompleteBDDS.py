@@ -13,6 +13,7 @@ import requests
 from retry import retry
 
 from application.server.main.logger import get_logger
+from patstat import api_access
 
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 
@@ -24,51 +25,42 @@ URL_BDDS = "https://login.epo.org/oauth2/aus3up3nz0N133c0V417/v1/token"
 logger = get_logger(__name__)
 
 
-def get_url(url: str, tkn: str, strm: bool):
-    """
-    fonction pour faire les requêtes GET sur l'API Patstat
-    function that produces a GET request and check if it's successful
-    url: string
-    tkn: token, get it with authentication function
-    strm: boolean, stream data from the API or not
-    """
-    response = requests.get(url, headers={"Authorization": tkn}, stream=strm)
-    logger.debug(f"Token get_url: {tkn}")
-    status = response.status_code
-    if status != 200:
-        logger.debug(f"Error code get_url: {status}")
-        logger.debug(f"Body: {response.text}")
-        raise ConnectionError("Failed while trying to access the URL")
-    else:
-        print("URL successfully accessed", flush=True)
-    return response
-
-
-def connexion_api():
+def authenticate() -> tuple:
     """
     fonction pour s'authentifier sur l'API Patstat
     function to authenticate on PATSTAT API
-    Output: token which is needed to query the API - max duration = 1hr
+    returns (value of the Authorization header, token lifetime in seconds; 1 hr at most)
     """
-    logger.debug(f"url BDDS: {URL_BDDS}")
     res = requests.post(URL_BDDS, headers={'Authorization': os.getenv("AUTHORIZATION"),
                                            'Content-Type': 'application/x-www-form-urlencoded'},
                         data={'grant_type': 'password', 'username': os.getenv("USERNAME"),
                               "password": os.getenv("PASSWORD"),
-                              "scope": "openid"})
-    logger.debug(
-        f"connexion_api authorization {os.getenv('AUTHORIZATION')}, username {os.getenv('USERNAME')}, password {os.getenv('PASSWORD')}")
-    status = res.status_code
-    if status != 200:
-        logger.debug(f"Error code connexion_api: {status}")
-        logger.debug(f"Body: {res.text}")
-        raise ConnectionError("Failed while trying to authenticate")
-    else:
-        print("Successfully authenticated", flush=True)
+                              "scope": "openid"}, timeout=api_access.TIMEOUT)
+    if res.status_code != 200:
+        raise ConnectionError(f"Failed while trying to authenticate: {api_access.error_summary(res)}")
+    print("Successfully authenticated", flush=True)
     res_json = res.json()
-    tkn = f"{res_json.get('token_type')} {res_json.get('access_token')}"
-    logger.debug(tkn)
-    return tkn
+    return f"{res_json.get('token_type')} {res_json.get('access_token')}", res_json.get("expires_in")
+
+
+def connexion_api() -> str:
+    """value of the Authorization header (compatibility)"""
+    return authenticate()[0]
+
+
+# token shared by all requests, renewed 5 min before it expires or on a 401 response
+TOKENS = api_access.TokenManager(authenticate)
+SESSION = api_access.create_session()
+
+
+def get_url(url: str, strm: bool):
+    """
+    fonction pour faire les requêtes GET sur l'API Patstat
+    function that produces a GET request and check if it's successful
+    """
+    response = api_access.get(SESSION, TOKENS, url, stream=strm)
+    print("URL successfully accessed", flush=True)
+    return response
 
 
 @retry(tries=3, delay=60, backoff=5)
@@ -78,8 +70,7 @@ def ed_number(url_17: str):
     url_17: URL of the page with infos on the PATSTAT files
     Get edition number and dictionary with info on the files
     """
-    tkn = connexion_api()
-    ed = get_url(url_17, tkn, False).json()
+    ed = get_url(url_17, False).json()
     edit = ed.get("deliveries")[0].get("deliveryId")
     list_keys = list(ed.get("deliveries")[0].keys())
     res = [re.match(r"^(?!delivery).+", l) for l in list_keys]
@@ -89,31 +80,37 @@ def ed_number(url_17: str):
     return edit, fils
 
 
-@retry(tries=3, delay=300, backoff=5)
-def download_write(ed: int, liste: list):
+def announced_size(item: dict):
+    """file size if the API description gives it"""
+    for key in ("itemSize", "fileSize", "size", "itemFileSize"):
+        if isinstance(item.get(key), int):
+            return item[key]
+    return None
+
+
+@retry(tries=3, delay=60, backoff=2)
+def download_write(ed: int, liste: list, folder: str = None):
     """
     # fonction pour télécharger les fichiers zip et les enregistrer en local
     # function to dowload, name and write the zipped folders
     ed: edition number
     liste: list of dictionaries with info on the files
-    Since token lasts for 1hr and files are heavy, re-authenticate and get new token for every file
+    each file goes through <name>.part and is renamed only once complete and checked; a zip already there and
+    readable is skipped; the token is renewed before it expires and on a 401 response
     """
+    folder = folder or DATA_PATH
     for item in liste:
-        print(ed)
         nb = item.get("itemId")
         url = f"{URL_PATSTAT}{URL_LOADING}/delivery/{ed}/file/{nb}/download"
-        logger.debug(f"url download_write: {url}")
-        print(url)
         name = item.get("itemName")
-        if name in os.listdir(DATA_PATH):
-            pass
-        else:
-            print(name, flush=True)
-            tkn = connexion_api()
-            logger.debug(f"token download_write: {tkn}")
-            req = get_url(url, tkn, True)
-            with open(name, "wb") as code:
-                shutil.copyfileobj(req.raw, code)
+        destination = os.path.join(folder, name)
+        if os.path.exists(destination):
+            if api_access.readable_zip(destination):
+                continue
+            print(f"{name}: incomplete or unreadable zip, downloading it again", flush=True)
+            os.remove(destination)
+        print(f"{ed} {name}", flush=True)
+        api_access.download(SESSION, TOKENS, url, destination, expected_size=announced_size(item))
     print("All the files have been successfully loaded.", flush=True)
 
 
@@ -142,6 +139,18 @@ def delete_files(pth, reg):
             os.remove(file)
 
 
+# number of the edition whose files are in DATA_PATH (to resume an interrupted download)
+EDITION_FILE = "patstat_edition_downloaded.txt"
+
+
+def current_edition():
+    path = os.path.join(DATA_PATH, EDITION_FILE)
+    if os.path.exists(path):
+        with open(path) as f:
+            return f.read().strip()
+    return None
+
+
 def harvest_patstat():
     # get edition number and the file id numbers and names
     logger.debug(f"url ed_number: {URL_PATSTAT + URL_FILES}")
@@ -153,11 +162,17 @@ def harvest_patstat():
     # set working directory
     os.chdir(DATA_PATH)
 
-    # remove folders and files previous run
-    delete_folders(DATA_PATH, r"tls*", r"\/data\/tls\d{3}$")
-    delete_files(DATA_PATH, r"tls*")
-    delete_files(DATA_PATH, r"index_documentation_scripts_PATSTAT_Global_*")
-    delete_files(DATA_PATH, r"data_PATSTAT_Global_*")
+    # remove folders and files previous run; if the download of the same edition was interrupted, the zips already
+    # there are kept (download_write skips complete zips and resumes the .part files)
+    if current_edition() == str(edition):
+        print(f"edition {edition} already started: resuming the download", flush=True)
+    else:
+        delete_folders(DATA_PATH, r"tls*", r"\/data\/tls\d{3}$")
+        delete_files(DATA_PATH, r"tls*")
+        delete_files(DATA_PATH, r"index_documentation_scripts_PATSTAT_Global_*")
+        delete_files(DATA_PATH, r"data_PATSTAT_Global_*")
+        with open(os.path.join(DATA_PATH, EDITION_FILE), "w") as f:
+            f.write(str(edition))
 
     list_dir = os.listdir(DATA_PATH)
     print(list_dir)

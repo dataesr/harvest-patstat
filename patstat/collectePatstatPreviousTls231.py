@@ -12,9 +12,9 @@ import zipfile
 
 import pandas as pd
 import requests
-from retry import retry
 
 from application.server.main.logger import get_logger
+from patstat import collectePatstatCompleteBDDS as bdds
 from patstat import csv_files_querying as cfq
 from patstat import dtypes_patstat_declaration as types
 from utils import swift
@@ -32,54 +32,23 @@ DICT = {"sep": ",", "chunksize": 5000000, "dtype": types.tls231_types}
 logger = get_logger(__name__)
 
 
-def get_url(url: str, tkn: str, strm: bool):
-    """
-    fonction pour faire les requêtes GET sur l'API Patstat
-    function that produces a GET request and check if it's successful
-    url: string
-    tkn: token, get it with authentication function
-    strm: boolean, stream data from the API or not
-    """
-    response = requests.get(url, headers={"Authorization": tkn}, stream=strm)
-    status = response.status_code
-    if status != 200:
-        logger.debug(f"Error code get function egt URL {status}")
-        raise ConnectionError("Failed while trying to access the URL")
-    else:
-        print("URL successfully accessed", flush=True)
-    return response
+# authentication, token, session and download: those of collectePatstatCompleteBDDS
+connexion_api = bdds.connexion_api
+download_write = bdds.download_write
 
 
-def connexion_api():
-    """
-    fonction pour s'authentifier sur l'API Patstat
-    function to authenticate on PATSTAT API
-    Output: token which is needed to query the API - max duration = 1hr
-    """
-    res = requests.post(URL_BDDS, headers={'Authorization': os.getenv("AUTHORIZATION"),
-                                           'Content-Type': 'application/x-www-form-urlencoded'},
-                        data={'grant_type': 'password', 'username': os.getenv("USERNAME"),
-                              "password": os.getenv("PASSWORD"),
-                              "scope": "openid"})
-    status = res.status_code
-    if status != 200:
-        logger.debug(f"Error code connexion API {status}")
-        raise ConnectionError("Failed while trying to authenticate")
-    else:
-        print("Successfully authenticated", flush=True)
-    res_json = res.json()
-    tkn = f"{res_json.get('token_type')} {res_json.get('access_token')}"
-    return tkn
+def get_url(url: str, strm: bool):
+    """authenticated GET on the PATSTAT API (token renewed before it expires and on a 401 response)"""
+    return bdds.get_url(url, strm)
 
 
 def ed_number(url_17: str):
     """
     Authenticate, get edition number and infos on the files
     url_17: URL of the page with infos on the PATSTAT files
-    Get edition number and dictionary with info on the files
+    Get edition number and dictionary with info on the files (previous edition: deliveries[1])
     """
-    tkn = connexion_api()
-    ed = get_url(url_17, tkn, False).json()
+    ed = get_url(url_17, False).json()
     edit = ed.get("deliveries")[1].get("deliveryId")
     list_keys = list(ed.get("deliveries")[1].keys())
     res = [re.match(r"^(?!delivery).+", l) for l in list_keys]
@@ -87,29 +56,6 @@ def ed_number(url_17: str):
     fils = ed.get("deliveries")[1].get(tag_fi)
 
     return edit, fils
-
-
-@retry(tries=3, delay=5, backoff=5)
-def download_write(ed: int, liste: list):
-    """
-    # fonction pour télécharger les fichiers zip et les enregistrer en local
-    # function to dowload, name and write the zipped folders
-    ed: edition number
-    liste: list of dictionaries with info on the files
-    Since token lasts for 1hr and files are heavy, re-authenticate and get new token for every file
-    """
-    for item in liste:
-        print(ed)
-        nb = item.get("itemId")
-        url = f"{URL_PATSTAT}{URL_LOADING}/delivery/{ed}/file/{nb}/download"
-        print(url)
-        name = item.get("itemName")
-        print(name)
-        tkn = connexion_api()
-        req = get_url(url, tkn, True)
-        with open(name, "wb") as code:
-            shutil.copyfileobj(req.raw, code)
-    print("All the files have been successfully loaded.", flush=True)
 
 
 # function to unzip the folders
