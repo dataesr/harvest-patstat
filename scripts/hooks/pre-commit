@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Blocks the commit if betterleaks finds a secret (password, token, key...) in the staged changes.
+# Setup: git config core.hooksPath scripts/hooks   (betterleaks must be on the PATH)
+# False positive: add a "betterleaks:allow" comment on the line, or its fingerprint to .betterleaksignore.
+set -o pipefail
+if ! command -v betterleaks >/dev/null 2>&1; then
+    echo "pre-commit: betterleaks not found, commit refused (https://github.com/betterleaks/betterleaks)" >&2
+    echo "            to bypass exceptionally: git commit --no-verify" >&2
+    exit 1
+fi
+betterleaks git --pre-commit --staged --redact --no-banner --verbose . || {
+    echo "pre-commit: possible secret found, commit refused (values redacted above)" >&2
+    exit 1
+}
