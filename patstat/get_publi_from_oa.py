@@ -1,7 +1,6 @@
 import gzip
 import json
 import os
-import shutil
 import time
 from collections import Counter
 from pathlib import Path
@@ -23,23 +22,73 @@ OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY")
 openalex_cache = {}
 
 
-@retry(tries=3, delay=5, backoff=5)
-def get_person_scanr() -> pd.DataFrame:
-    # Query to get dump persons scanr
-    url = "https://scanr-data.s3.gra.io.cloud.ovh.net/production/persons_denormalized.jsonl.gz"
+# scanR dumps: since October 2026, split into several files listed in a manifest
+SCANR_DUMPS = "https://scanr-data.s3.gra.io.cloud.ovh.net/production/"
+SCANR_MANIFEST = SCANR_DUMPS + "manifest_scanr.json"
+SCANR_HEADERS = {"User-Agent": "harvest-patstat"}
+
+
+def scanr_files(dataset: str) -> list:
+    """URLs of the files of a scanR dump (publications, persons, patents, projects, organizations) from the
+    manifest; without a manifest, tries <dataset>_denormalized_0, _1… up to the first missing one, then the single
+    file"""
     try:
-        r = requests.get(url, stream=True)
+        r = requests.get(SCANR_MANIFEST, headers=SCANR_HEADERS, timeout=60)
         r.raise_for_status()
-        with open('persons_denormalized.jsonl.gz', "wb") as f:
-            for chunk in r.iter_content(chunk_size=1000):
-                if chunk:
-                    f.write(chunk)
-        with gzip.open("persons_denormalized.jsonl.gz", "rb") as f_in, open("persons_denormalized.jsonl",
-                                                                            "wb") as f_out:
-            shutil.copyfileobj(f_in, f_out)
-        os.remove("persons_denormalized.jsonl.gz")
-    except Exception as e:
-        print(f"Attempt loading dump persons scanr failed: {e}")
+        for d in r.json().get("datasets", []):
+            if d.get("id") == dataset:
+                return [f["url"] for f in d.get("files", [])]
+        raise ValueError(f"dataset {dataset} missing from the scanR manifest")
+    except (requests.RequestException, ValueError) as e:
+        print(f"scanR manifest unusable ({e}), looking for the files", flush=True)
+    urls = []
+    while True:
+        url = f"{SCANR_DUMPS}{dataset}_denormalized_{len(urls)}.jsonl.gz"
+        if requests.head(url, headers=SCANR_HEADERS, timeout=60).status_code != 200:
+            break
+        urls.append(url)
+    if not urls:
+        url = f"{SCANR_DUMPS}{dataset}_denormalized.jsonl.gz"
+        if requests.head(url, headers=SCANR_HEADERS, timeout=60).status_code == 200:
+            urls.append(url)
+    if not urls:
+        raise FileNotFoundError(f"no scanR dump found for {dataset}")
+    return urls
+
+
+def get_person_scanr() -> list:
+    """downloads the scanR persons dumps into the current folder (checked .part files, resumption after a cut);
+    returns the paths of the .jsonl.gz files; raises an exception on failure"""
+    from patstat import api_access
+    session = api_access.create_session()
+    session.headers.update(SCANR_HEADERS)
+    paths = []
+    for url in scanr_files("persons"):
+        path = url.rsplit("/", 1)[-1]
+        print(f"downloading {path}", flush=True)
+        api_access.download(session, None, url, path, check_zip=False)
+        paths.append(path)
+    return paths
+
+
+def scanr_idref_orcid(paths: list) -> tuple:
+    """(idref, orcid) pairs of the scanR persons, read directly from the .jsonl.gz files; also returns the number
+    of persons read"""
+    pairs = []
+    count = 0
+    for path in paths:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            for line in f:
+                count += 1
+                ids = {}
+                for item in json.loads(line).get("externalIds") or []:
+                    if item.get("type") == "idref":
+                        ids["idref"] = "idref" + item.get("id")
+                    else:
+                        ids[item.get("type")] = item.get("id")
+                if ids.get("orcid") and ids.get("idref"):
+                    pairs.append((ids["idref"], ids["orcid"]))
+    return pd.DataFrame(pairs, columns=["idref", "orcid"]), count
 
 
 @retry(tries=3, delay=5, backoff=5)
@@ -355,30 +404,13 @@ def get_info_publi():
     oa_orcid2 = [x.replace("https://orcid.org/", "") for x in oa_orcid2]
 
     print("Début du chargement du dump de scanr", flush=True)
-    get_person_scanr()
+    scanr_paths = get_person_scanr()
     print("Fin du chargement du dump de scanr", flush=True)
 
     print("Début de la lecture du dump de scanr", flush=True)
-    scanr = []
-    with open("persons_denormalized.jsonl", "r") as file:
-        for ligne in file:
-            author = {}
-            res = json.loads(ligne)
-            extern = res.get("externalIds")
-            scanr.append(extern)
-            for item in extern:
-                if item.get("type") == "idref":
-                    author["idref"] = ["idref" + item.get("id")]
-                else:
-                    author[item.get("type")] = item.get("id")
-            df = pd.DataFrame(data=author)
-            if "orcid" in df.columns:
-                scanr.append(df)
-
-    scanr2 = [item for item in scanr if not isinstance(item, list)]
-    idref_orcid = pd.concat(scanr2)
-    idref_orcid = idref_orcid.loc[idref_orcid["orcid"].notna()]
-    idref_orcid = idref_orcid[["idref", "orcid"]]
+    idref_orcid, scanr_count = scanr_idref_orcid(scanr_paths)
+    for path in scanr_paths:
+        os.remove(path)
     idref_orcid = idref_orcid.drop_duplicates().reset_index(drop=True)
     idref_orcid2 = idref_orcid.loc[idref_orcid["orcid"].isin(oa_orcid2)]
 
@@ -387,7 +419,7 @@ def get_info_publi():
     oa3 = pd.merge(oa2, idref_orcid2, on="orcid", how="left")
     oa3 = oa3.drop(columns="orcid").rename(columns={"orcid_url": "orcid"})
     print("Fin de la lecture du dump de scanr", flush=True)
-    print(f"Taille liste scanr: {len(scanr)}", flush=True)
+    print(f"scanR persons read: {scanr_count}", flush=True)
 
     oa3.to_csv("publi_oa.csv", sep="|", encoding="utf-8", index=False)
     swift.upload_object('patstat', 'publi_oa.csv')
