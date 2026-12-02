@@ -18,3 +18,20 @@ clean_participants_localhost.localdomain_Jan-10-094217-2022_Conflict.py
 check_output_json.py
 get_json.py
 patstat/missing_siren_fall2022.py
+.venv/
+.env.local
+
+# local files with credentials (never commit)
+patstat/cookie.txt
+patstat/req_api_inpi_siren.py
+
+# local data
+dump_paysage.txt
+test_hdf5.h5
+transliteration.ipynb
+.ipynb_checkpoints/
+segments/
+.python-version
+patstat/p05.py
+patstat/p05_creat_participants.py
+REFACTORING.md
