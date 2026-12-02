@@ -1,0 +1,4 @@
+# document-specific corrections: key (DOI for publications, docdb_family_id for patents, empty = any text), source, replacement
+key	source	replacement
+10.1271/bbb.59.1157	Dueh.	Duch.
+10.1271/bbb.59.1157	glueoside	glucoside
