@@ -5,8 +5,8 @@ from patstat import collectePatstatCompleteBDDS, dezippage, p01_family_scope, p0
     p07a_get_siren_inpi, p07b_clean_participants_entp, p08_participants_final, p00_outils_inpi_adress, \
     comp_version, ftp_inpi, p000_lib_cpc, p06b_collecteIdRef, files_dataesr, recreate_partfin_recuperation, p07c, \
     loading_mongo, get_doi_from_npl, get_patent_from_doi, p08, entity_fishing, \
-    correction_type, p09_geoloc, p08b_outils_inpi_adress_api, p08b_familles_ri_file, get_doi_from_patent,\
-    get_publi_from_oa, collectePatstatPreviousTls231
+    p09_geoloc, p08b_outils_inpi_adress_api, p08b_familles_ri_file, get_doi_from_patent,\
+    get_publi_from_oa, collectePatstatPreviousTls231, p08c_family_harmonization
 # comp_version_y02y04s,
 from application.server.main.logger import get_logger
 
@@ -39,6 +39,8 @@ def create_task_ef():
 
 def create_task_models():
     logger.debug("create_task_models")
+    # local import: correction_type depends on fasttext (C++ build) and changes directory on import
+    from patstat import correction_type
     correction_type.main()
 
 
@@ -80,6 +82,11 @@ def create_task_all(args):
         create_task_p07c()
     if args.get('p08', True):
         create_task_p08_part_final_patstat()
+    # new step, to be enabled explicitly ({"p08c": true}) until it has been validated in production
+    if args.get('p08c', False):
+        create_task_p08c_harmonization()
+        # immediate publication: p09 and the exports read part_p08.csv
+        get_correction(harmonized=True)
     if args.get('geo', True):
        create_task_geo()
     if args.get('export_scanr', True):
@@ -93,7 +100,7 @@ def create_task_all(args):
     if args.get('dwnp08', True):
         getp08()
     if args.get('correctp08b', True):
-        get_correction()
+        get_correction(harmonized=args.get('p08c', False))
     if args.get("getp08b", True):
         getp08b()
 
@@ -163,6 +170,12 @@ def create_task_p08_part_final_patstat():
     logger.debug("p08: success")
 
 
+def create_task_p08c_harmonization():
+    """harmonization of the participants within families (part_p08.csv -> part_p08_harmonise.csv)"""
+    p08c_family_harmonization.get_harmonization()
+    logger.debug("p08c: success")
+
+
 def create_json_patent_scanr():
     comp_version.get_json()
     logger.debug("final json scanr created.")
@@ -206,6 +219,6 @@ def getp08b():
     p08b_outils_inpi_adress_api.create_df_address()
     logger.debug("p08b: success")
 
-def get_correction():
-    p08b_familles_ri_file.familles_ri_file()
+def get_correction(harmonized=False):
+    p08b_familles_ri_file.familles_ri_file(harmonized=harmonized)
     logger.debug("familles_ri_file: success")
