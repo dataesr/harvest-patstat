@@ -14,11 +14,32 @@ import pandas as pd
 from utils import swift
 
 from patstat import dtypes_patstat_declaration as types
+from scientific_text_cleaner import clean_column
 
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 
 random.seed(42)
 
+
+
+def clean_titles_abstracts(fam: pd.DataFrame) -> pd.DataFrame:
+    """
+    titles and abstracts for scanR display (scientific_text_cleaner): Unicode text without tags,
+    subscripts and superscripts (CO₂, mm²), all-caps titles case-restored with their accents, context-dependent
+    dashes, abstracts as paragraphs and lists
+    """
+    fam = fam.copy()
+    keys = fam["docdb_family_id"]  # family-specific corrections (data/corrections.tsv)
+    fam["title_fr"] = clean_column(fam["title_fr"], "patent_title", "fr", keys)
+    fam["title_en"] = clean_column(fam["title_en"], "patent_title", "en", keys)
+    for language in [None, "fr", "en"]:
+        mask = (fam["title_default_language"] == language) if language else \
+            ~fam["title_default_language"].isin(["fr", "en"])
+        fam.loc[mask, "title_default"] = clean_column(fam.loc[mask, "title_default"], "patent_title", language,
+                                                      keys[mask])
+    for col in ["abstract_fr", "abstract_en", "abstract_default"]:
+        fam[col] = clean_column(fam[col], "abstract", keys=keys)
+    return fam
 
 def jointure(fm, df):
     fm2 = pd.merge(fm, df, left_on="docdb_family_id", right_on="family_id", how="left").drop(columns="family_id")
@@ -279,6 +300,7 @@ def get_json():
          "abstract_default_language", "abstract_default"]] = fam[
         ["title_en", "title_fr", "title_default", "title_default_language", "abstract_en", "abstract_fr",
          "abstract_default_language", "abstract_default"]].fillna("")
+    fam = clean_titles_abstracts(fam)
 
     for col in ["is_oeb", "is_international"]:
         fam[col] = fam[col].apply(lambda a: True if a == 1 else False)

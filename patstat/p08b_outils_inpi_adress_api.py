@@ -3,7 +3,6 @@
 
 import os
 import re
-import concurrent.futures
 import json
 import faulthandler
 faulthandler.enable()
@@ -15,34 +14,19 @@ import requests
 from retry import retry
 from patstat import dtypes_patstat_declaration as types
 from timeit import default_timer as timer
-import logging
 import threading
-import sys
 import xmltodict
 from utils import swift
+from functools import partial
+
+from patstat import parallel
+from patstat.parallel import get_logger
+
+subset_df = partial(parallel.subset_df, part=0.1)
+res_futures = partial(parallel.res_futures, max_workers=101, log=True)
 
 # directory where the files are
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
-
-
-def get_logger(name):
-    """
-    This function helps to follow the execution of the parallel computation.
-    """
-    loggers = {}
-    if name in loggers:
-        return loggers[name]
-    logger = logging.getLogger(name)
-    logger.setLevel(logging.DEBUG)
-    fmt = '%(asctime)s - %(threadName)s - %(levelname)s - %(message)s'
-    formatter = logging.Formatter(fmt)
-
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setFormatter(formatter)
-    logger.addHandler(ch)
-
-    loggers[name] = logger
-    return loggers[name]
 
 
 def doc_nb(lmf, ptdoc):
@@ -891,54 +875,6 @@ def ad_missing(miss_fr2: pd.DataFrame) -> pd.DataFrame:
     logger.info("end query missing address")
 
     return miss4
-
-
-def subset_df(df: pd.DataFrame) -> dict:
-    """
-    This function divides the initial df into subsets which represent ca. 10 % of the original df.
-    The subsets are put into a dictionary with 10-11 pairs key-value.
-    Each key is the df subset name and each value is the df subset.
-    """
-    prct10 = int(round(len(df) / 10, 0))
-    dict_nb = {}
-    df = df.reset_index().drop(columns="index")
-    indices = list(df.index)
-    listes_indices = [indices[i:i + prct10] for i in range(0, len(indices), prct10)]
-    i = 1
-    for liste in listes_indices:
-        min_ind = np.min(liste)
-        max_ind = np.max(liste) + 1
-        dict_nb["df" + str(i)] = df.iloc[min_ind: max_ind, :]
-        i = i + 1
-
-    return dict_nb
-
-
-def res_futures(dict_nb: dict, query) -> pd.DataFrame:
-    """
-    This function applies the query function on each subset of the original df in a parallel way
-    It takes a dictionary with 10-11 pairs key-value. Each key is the df subset name and each value is the df subset
-    It returns a df with the IdRef.
-    """
-    logger = get_logger(threading.current_thread().name)
-    logger.info("start res_futures")
-    global jointure
-    res = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=101, thread_name_prefix="thread") as executor:
-        # Start the load operations and mark each future with its URL
-        future_to_req = {executor.submit(query, df): df for df in dict_nb.values()}
-        for future in concurrent.futures.as_completed(future_to_req):
-            req = future_to_req[future]
-            try:
-                data = future.result()
-                res.append(data)
-                jointure = pd.concat(res)
-            except Exception as exc:
-                logger.info('%r generated an exception: %s' % (req, exc))
-
-    logger.info("end res_futures")
-
-    return jointure
 
 
 def read_xml(df_fles):

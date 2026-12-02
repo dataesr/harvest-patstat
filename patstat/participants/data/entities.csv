@@ -1,0 +1,20 @@
+# entity rules: for a group (normalized name), the entity is the first one whose pattern matches the source name
+# (lowercase, without accents), otherwise that of the country, otherwise the single entity of the other rows of the group in the family.
+# empty siren: foreign entity (siren and siret cleared). Order: priority column.
+# leave_as_is = 1: rows recognized but left as they are (ambiguous cases)
+group	code	priority	pattern	country	siren	siret	id_paysage	idref	name	leave_as_is
+airbus operations	DE	10	gmbh|deutschland|limited responsibility	DE	390688422	39068842200018			Airbus Operations GmbH	0
+airbus operations	FR	20	\bs\.?\s?a\.?\s?s\b|simplifi|actions simpl|airbus france	FR	420916918	42091691800048	V3mUC	idref26327280X	Airbus Operations SAS	0
+airbus operations	GB	30	\bltd\b|limited|\buk\b	GB	439695891	43969589100010			Airbus Operations Limited	0
+airbus operations	ES	40	\bs\.?\s?l\.?\s?u?\b|sociedad	ES	809427800	80942780000010			Airbus Operations S.L.	0
+stmicroelectronics	ROUSSET	5	rous|\bruse\b|roesset|frontier		414969584	41496958400013	7mtjq	idref199790353	STMicroelectronics (Rousset) SAS	0
+stmicroelectronics	GRAND_OUEST	6	ouest|quest|western		409768520	40976852000135	vmtvv		STMicroelectronics (Grand Ouest) SAS	0
+stmicroelectronics	CR	10	[cg]rol+es|croll		399395581	39939558100032	9ev7q		STMicroelectronics (Crolles 2) SAS	0
+stmicroelectronics	G2	20	g[a-z]*n[a-z]*[lb][a-z]*\s*(2|ii)\b		504941337	50494133700017	wb4qp		STMicroelectronics (Grenoble 2) SAS	0
+stmicroelectronics	G	30	grenoble		487678617	48767861700027	wr98f		STMicroelectronics (Grenoble) SAS	1
+stmicroelectronics	ALPS	40	alps		504940925	50494092500010	x3u4e		STMicroelectronics (Alps) SAS	0
+stmicroelectronics	TOURS	50	\btours\b		380932590	38093259000033	u3vje		STMicroelectronics (Tours) SAS	0
+stmicroelectronics	NV	60	international|\bn\.?\s?v\b		539735670	53973567000017			STMicroelectronics International N.V.	0
+stmicroelectronics	ETRANGER	70	research|r\s?&\s?d|r and d|inc\b|incorporated|\bltd\b|limited|\bpte\b|\bpvt\b|gmbh|\bk\.?\s?k\b|s\.?\s?r\.?\s?o\b|d\.?\s?o\.?\s?o\b|\bco\b|asia|canada|malta|beijing|shenzhen|shanghai|china|austria|belgium|design and application|razvoj|\bllc\b|\bag\b|\bbv\b|b\.v\.							0
+stmicroelectronics	SRL	80	s\.?\s?r\.?\s?[li]\b|societa|ital(?!ian semiconductor)	IT	397544339	39754433900013			STMicroelectronics S.r.l.	0
+stmicroelectronics	SA	90	\bs\.?\s?a\b\.?|\bs\.?\s?a\.?\s?s\b|france|societe anonyme	FR	341459386	34145938600320	K1Rjw		STMicroelectronics	0

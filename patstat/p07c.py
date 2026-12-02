@@ -10,86 +10,24 @@ import json
 import xmltodict
 import Levenshtein as lev
 import time
-from unidecode import unidecode
+from patstat.participants import names as part_names
 # import boto3
-import logging
 import threading
-import sys
-import concurrent.futures
 from retry import retry
 
 from utils import swift
+from functools import partial
+
+from patstat import parallel
+from patstat.parallel import get_logger
+
+subset_df = partial(parallel.subset_df, part=0.1)
+res_futures = partial(parallel.res_futures, max_workers=11)
 
 # directory where the files are
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 URL = 'https://bodacc-datadila.opendatasoft.com/api/records/1.0/search/?dataset=annonces-commerciales&'
 
-
-def get_logger(name):
-    """
-    This function helps to follow the execution of the parallel computation.
-    """
-    loggers = {}
-    if name in loggers:
-        return loggers[name]
-    logger = logging.getLogger(name)
-    logger.setLevel(logging.DEBUG)
-    fmt = '%(asctime)s - %(threadName)s - %(levelname)s - %(message)s'
-    formatter = logging.Formatter(fmt)
-
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setFormatter(formatter)
-    logger.addHandler(ch)
-
-    loggers[name] = logger
-    return loggers[name]
-
-
-def res_futures(dict_nb: dict, query) -> pd.DataFrame:
-    """
-    This function applies the query function on each subset of the original df in a parallel way
-    It takes a dictionary with 10-11 pairs key-value. Each key is the df subset name and each value is the df subset
-    It returns a df with the IdRef.
-    """
-    global jointure
-    res = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=11, thread_name_prefix="thread") as executor:
-        # Start the load operations and mark each future with its URL
-        future_to_req = {executor.submit(query, df): df for df in dict_nb.values()}
-        for future in concurrent.futures.as_completed(future_to_req):
-            req = future_to_req[future]
-            try:
-                data = future.result()
-                res.append(data)
-                jointure = pd.concat(res)
-            except Exception as exc:
-                print('%r generated an exception: %s' % (req, exc), flush=True)
-
-    return jointure
-
-
-def subset_df(df: pd.DataFrame) -> dict:
-    """
-    This function divides the initial df into subsets which represent ca. 10 % of the original df.
-    The subsets are put into a dictionary with 10-11 pairs key-value.
-    Each key is the df subset name and each value is the df subset.
-    """
-    prct10 = int(round(len(df) * 10 / 100, 0))
-    dict_nb = {}
-    if prct10 > 0:
-        df = df.reset_index().drop(columns="index")
-        indices = list(df.index)
-        listes_indices = [indices[i:i + prct10] for i in range(0, len(indices), prct10)]
-        i = 1
-        for liste in listes_indices:
-            min_ind = np.min(liste)
-            max_ind = np.max(liste) + 1
-            dict_nb["df" + str(i)] = df.iloc[min_ind: max_ind, :]
-            i = i + 1
-    else:
-        dict_nb["df1"] = df
-
-    return dict_nb
 
 def get_url(ul: str):
     """
@@ -531,6 +469,11 @@ def address_api(t_ad: pd.DataFrame, col: str) -> pd.DataFrame:
         except:
             pass
 
+    if not liste_address:
+        # no address found down to the house number (or no input address): empty table with the same columns,
+        # so that the following merges and computations work
+        return pd.DataFrame(columns=["label_address", "housenumber", "name_address", "postcode", "citycode", "city",
+                                     "street", "address", "type_lib", "libelle", "type_insee"])
     df_ad = pd.concat(liste_address)
 
     return df_ad
@@ -552,6 +495,9 @@ def req_xml_aws(df_path_fr: pd.DataFrame) -> pd.DataFrame:
         clef_biblio = list(djson2["fr-patent-document"]["fr-bibliographic-data"])
         clef_parties = list(djson2["fr-patent-document"]["fr-bibliographic-data"]["parties"].keys())
         djson_app = djson2["fr-patent-document"]["fr-bibliographic-data"]["parties"]["applicants"]["applicant"]
+        # no owner in some XML files: without this reset, those of the previous document were reused
+        # (or an error for the first document of the batch)
+        djson_own = []
         if "fr-owners" in clef_parties:
             djson_own = djson2["fr-patent-document"]["fr-bibliographic-data"]["parties"]["fr-owners"]["fr-owner"]
         elif "fr-owners" in clef_biblio:
@@ -589,6 +535,9 @@ def parse_xml_aws(df_path_fr: pd.DataFrame) -> pd.DataFrame:
         clef_biblio = list(djson2["fr-patent-document"]["fr-bibliographic-data"])
         clef_parties = list(djson2["fr-patent-document"]["fr-bibliographic-data"]["parties"].keys())
         djson_app = djson2["fr-patent-document"]["fr-bibliographic-data"]["parties"]["applicants"]["applicant"]
+        # no owner in some XML files: without this reset, those of the previous document were reused
+        # (or an error for the first document of the batch)
+        djson_own = []
         if "fr-owners" in clef_parties:
             djson_own = djson2["fr-patent-document"]["fr-bibliographic-data"]["parties"]["fr-owners"]["fr-owner"]
         elif "fr-owners" in clef_biblio:
@@ -655,8 +604,8 @@ def siren_inpi_famille(fam_fr: pd.DataFrame, pths_aws: pd.DataFrame) -> pd.DataF
     df_inpi3 = pd.merge(fam_fr.drop(columns=["siren", "publication_number_fr"]), df_inpi2,
                         on="publication_number", how="inner")
 
-    df_inpi3["name_source2"] = df_inpi3["name_source"].apply(lambda a: unidecode(a).lower())
-    df_inpi3["name_complete2"] = df_inpi3["name_complete"].apply(lambda a: unidecode(a).lower())
+    df_inpi3["name_source2"] = df_inpi3["name_source"].apply(part_names.ascii_lowercase)
+    df_inpi3["name_complete2"] = df_inpi3["name_complete"].apply(part_names.ascii_lowercase)
 
     df_inpi3["distance"] = df_inpi3.apply(
         lambda a: lev.distance(a["name_source2"], a["name_complete2"]),
@@ -688,10 +637,8 @@ def siren_inpi_famille(fam_fr: pd.DataFrame, pths_aws: pd.DataFrame) -> pd.DataF
                                     how="inner")
 
     df_inpi4_sup_address_check = df_inpi4_sup_address.copy()
-    df_inpi4_sup_address_check["city_source"] = df_inpi4_sup_address_check["city_x"].apply(
-        lambda a: unidecode(a).lower())
-    df_inpi4_sup_address_check["city_ad"] = df_inpi4_sup_address_check["city_y"].apply(
-        lambda a: unidecode(a).lower())
+    df_inpi4_sup_address_check["city_source"] = df_inpi4_sup_address_check["city_x"].apply(part_names.ascii_lowercase)
+    df_inpi4_sup_address_check["city_ad"] = df_inpi4_sup_address_check["city_y"].apply(part_names.ascii_lowercase)
     df_inpi4_sup_address_check["test_cp"] = df_inpi4_sup_address_check["postcode_x"] == df_inpi4_sup_address_check[
         "postcode_y"]
 
@@ -981,8 +928,7 @@ def siren_oeb_bodacc():
 
     noms = part_entp_final.copy()
     noms = noms.loc[noms["country_corrected"] == "FR"]
-    noms.loc[(noms["siren_psn"].notna()) & (noms["siren"].isna()), "siren"] = noms.loc[
-        (noms["siren_psn"].notna()) & (noms["siren"].isna()), "siren_psn"]
+    # siren_psn (transfer by psn_id outside the valid list) is not a confirmed SIREN: these rows are searched
     noms = noms.loc[noms["siren"].isna()]
     noms = pd.merge(noms, p05, on=["key_appln_nr_person", "name_source"], how="left")
     noms = noms.loc[noms["applt_seq_nr"] > 0]
@@ -1063,10 +1009,8 @@ def siren_oeb_bodacc():
                             'address_source', 'country_source', 'publication_number', 'appln_auth',
                             'key_appln_nr_person', 'applt_seq_nr']], df_inpi2, on="publication_number", how="inner")
 
-    df_inpi3["name_source2"] = df_inpi3["name_source"].apply(
-        lambda a: ''.join(filter(str.isalpha, unidecode(a))).lower())
-    df_inpi3["name_complete2"] = df_inpi3["name_complete"].apply(
-        lambda a: ''.join(filter(str.isalpha, unidecode(a))).lower())
+    df_inpi3["name_source2"] = df_inpi3["name_source"].apply(part_names.ascii_letters)
+    df_inpi3["name_complete2"] = df_inpi3["name_complete"].apply(part_names.ascii_letters)
 
     df_inpi3["distance"] = df_inpi3.apply(
         lambda a: lev.distance(a["name_source2"], a["name_complete2"]),
@@ -1705,8 +1649,8 @@ def siren_oeb_bodacc():
         if len(dpn) > 0:
             dpn2 = pd.merge(dpn, df_famille_ep2.loc[df_famille_ep2["publication_number_ep"] == pub], on="pub_ep",
                             how="left")
-            dpn2["name_source2"] = dpn2["name_source"].apply(lambda a: unidecode(a).lower())
-            dpn2["name2"] = dpn2["name"].apply(lambda a: unidecode(a).lower())
+            dpn2["name_source2"] = dpn2["name_source"].apply(part_names.ascii_lowercase)
+            dpn2["name2"] = dpn2["name"].apply(part_names.ascii_lowercase)
 
             dpn2["distance"] = dpn2.apply(
                 lambda a: lev.distance(a["name_source2"], a["name2"]),
@@ -1993,8 +1937,7 @@ def siren_oeb_bodacc():
 
     noms_siren = part_entp_final.copy()
     noms_siren = noms_siren.loc[noms_siren["country_corrected"] == "FR"]
-    noms_siren.loc[(noms_siren["siren_psn"].notna()) & (noms_siren["siren"].isna()), "siren"] = noms_siren.loc[
-        (noms_siren["siren_psn"].notna()) & (noms_siren["siren"].isna()), "siren_psn"]
+    # reference SIREN by name: siren_psn excluded (transfer by psn_id not kept by p07b)
     noms_siren = noms_siren.loc[noms_siren["siren"].notna()]
     noms_siren2 = noms_siren[["name_source", "address_source", "siren"]].drop_duplicates()
 
@@ -2064,8 +2007,8 @@ def siren_oeb_bodacc():
     futures_stru = res_futures(sub_structure, req_scanr_stru)
     futures_stru.to_csv("futures_stru.csv", sep="|", encoding="utf-8", index=False)
 
-    futures_stru["name_propre2"] = futures_stru["name_propre"].apply(lambda a: unidecode(a).lower())
-    futures_stru["label_default2"] = futures_stru["label_default"].apply(lambda a: unidecode(a).lower())
+    futures_stru["name_propre2"] = futures_stru["name_propre"].apply(part_names.ascii_lowercase)
+    futures_stru["label_default2"] = futures_stru["label_default"].apply(part_names.ascii_lowercase)
 
     futures_stru["distance"] = futures_stru.apply(lambda a: lev.distance(a["name_propre2"], a["label_default2"]),
                                                   axis=1)
@@ -2223,10 +2166,10 @@ def siren_oeb_bodacc():
                                  "name_source"]].groupby("name_source").nunique().reset_index().rename(
         columns={"name_insee": "compte"})
     etab_single = pd.merge(etab_single, etab_single_c, on="name_source", how="left")
-    etab_single["name_source2"] = etab_single["name_source"].apply(lambda a: unidecode(a).lower()).replace(r"\s|-|'",
+    etab_single["name_source2"] = etab_single["name_source"].apply(part_names.ascii_lowercase).replace(r"\s|-|'",
                                                                                                            "",
                                                                                                            regex=True)
-    etab_single["name_insee2"] = etab_single["name_insee"].apply(lambda a: unidecode(a).lower()).replace(r"\s|-|'", "",
+    etab_single["name_insee2"] = etab_single["name_insee"].apply(part_names.ascii_lowercase).replace(r"\s|-|'", "",
                                                                                                          regex=True)
     etab_single["distance"] = etab_single.apply(
         lambda a: lev.distance(a["name_source2"], a["name_insee2"]),
@@ -2282,18 +2225,13 @@ def siren_oeb_bodacc():
         col] = part_entp_final2.loc[(part_entp_final2[col].isna()) & (part_entp_final2[col2].notna()),
         col2]
 
-    part_entp_final2.loc[(part_entp_final2["siren_psn"].notna()) & (part_entp_final2["siren"].isna()), "siren"] = \
-    part_entp_final2.loc[
-        (part_entp_final2["siren_psn"].notna()) & (part_entp_final2["siren"].isna()), "siren_psn"]
+    # no copy of siren_psn into empty SIREN: the transfer by psn_id is done in p07b, restricted to valid psn_id
+    # in France; copying it here restored it everywhere (55,000 rows, 20,000 of them foreign applicants)
 
     part_entp_final2 = part_entp_final2.drop(columns=["siren2", "siret2", "grid2", "idref2"])
     part_entp_final2 = part_entp_final2.rename(columns={"name_part": "name"})
 
     part_entp_final2.to_csv("part_entp_final2.csv", sep="|", encoding="utf-8", index=False)
     swift.upload_object('patstat', 'part_entp_final2.csv')
-
-
-
-
 
 

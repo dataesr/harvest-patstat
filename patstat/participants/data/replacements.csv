@@ -1,0 +1,176 @@
+order	pattern	replacement	regex	category	source_line
+10	SOCIETE ANONYME DES EAUX MINERALES D\x92EVIAN ET EN ABREGE \x93S.A.E.M.E\x94	SOCIETE ANONYME DES EAUX MINERALES D'EVIAN ET EN ABREGE S.A.E.M.E	0	entite	441
+20	SOCIÉTÉ ANONYME DES EAUX MINÉRALES D\x92EVIAN ET EN ABRÉGÉ \x93S.A.E.M.E\x94	SOCIETE ANONYME DES EAUX MINERALES D'EVIAN ET EN ABREGE S.A.E.M.E	1	entite	445
+30	L'AIR LIQUIDE, SOCIETE ΑΝΟΝYΜΕ POUR L'ETUDE ET L'EXPLOITATION DES PROCEDES GEORGES CLAUDE	L'AIR LIQUIDE, SOCIETE ANONYME POUR L'ETUDE ET L'EXPLOITATION DES PROCEDES GEORGES CLAUDE	0	entite	449
+40	LAB\x90GUERE, Fr\x82d\x82ric Gilbert	LABÉGUÈRE, FRÉDÉRIC GILBERT	1	entite	453
+50	BR\x8eUNER, G\x81nter	Bräuner, Günter	1	entite	456
+60	HEGED\x9aS, Krist¢f	HEGEDÜS, Kristóf	1	entite	459
+70	MICHAUD, Jean\x81-Francois	MICHAUD, Jean-François	1	entite	462
+80	FRAN\x80ON, Alain	FRANÇON, Alain	1	entite	465
+90	FRAN�ON, ALAIN	FRANÇON, Alain	1	entite	469
+100	AUDEMAR, MA�?TE	AUDEMAR, MAÏTE	0	entite	473
+110	PEYRONEL, JEAN-FRAN�OIS	PEYRONEL, JEAN-FRANÇOIS	1	entite	477
+120	FRAN�OIS	FRANÇOIS	1	encodage	481
+130	C�DRIC	CÉDRIC	1	encodage	485
+140	S�BASTIEN	SÉBASTIEN	1	encodage	489
+150	V�RONIQUE	VÉRONIQUE	1	encodage	493
+160	JER�ME	JÉRÔME	1	encodage	497
+170	BENO�T	BENOÎT	1	encodage	501
+180	FR�D�RIC	FRÉDÉRIC	1	encodage	505
+190	ISTV�N LING	ISTVÁN LING	1	entite	509
+200	HA�?DAR, Riad	HAÏDAR, Riad	0	entite	513
+210	SIO-HO�?, Ieng	SIO-HOÏ, Ieng	0	entite	517
+220	UNIVERSIT�	UNIVERSITÉ	1	encodage	521
+230	SJ�DIN	SJÖDIN	1	encodage	525
+240	WILKE, J�RGEN	WILKE, JÜRGEN	1	entite	529
+250	SANT�	SANTÉ	1	encodage	533
+260	WAGTMANN, Nicola�?	WAGTMANN, Nicolaï	0	entite	537
+270	A�?T-ALI MAAMRI, Najate	AÏT-ALI MAAMRI, Najate	0	entite	541
+280	LEBEUF Raphaёl	LEBEUF Raphaël	0	entite	545
+290	CSABA W¿BER	CSABA WÉBER	0	entite	549
+300	Deboeuf, S¿bastien	Deboeuf, Sébastien	0	entite	553
+310	RTE Réseau de transport d¿électricité	RTE Réseau de transport d'électricité	0	entite	557
+320	UNIVERSITÉ D¿AIX-MARSEILLE	UNIVERSITÉ D'AIX-MARSEILLE	0	entite	561
+330	MATA DUMENJÃ¿, MONTSERRAT	MATA DUMENJÓ, MONTSERRAT	0	entite	565
+340	ASSISTANCE PUBLIQUE-HÃ¿PITAUX DE PARIS	ASSISTANCE PUBLIQUE-HÔPITAUX DE PARIS	0	entite	569
+350	DA SILVA ARÃ¿DE, LUIS	DA SILVA ARÊDE, LUIS	0	entite	573
+360	NAA«L OUEDRAOGO	NAËL OUEDRAOGO	0	entite	577
+370	[NSERM	INSERM	0	encodage	581
+380	L & RSQUO EN	L'ENERGIE	0	encodage	585
+390	L+ENERGIE	L'ENERGIE	0	encodage	589
+400	WALTER+ELIZA	WALTER AND ELIZA	0	encodage	593
+410	L/OREAL	L'OREAL	0	encodage	597
+420	1/1		0	encodage	601
+430	(1/4)		0	encodage	605
+440	UNIVERSITA` DEGLI STUDI DI PAVIA	UNIVERSITÀ DEGLI STUDI DI PAVIA	0	entite	609
+450	UNIVERSITÄ{umlaut over (C)}Ü{umlaut over ( )}Ë DE MONTPELLIER	UNIVERSITÉ DE MONTPELLIER	0	entite	613
+460	{hacek over (S)}ed{hacek over (e)}nka, Jaroslav	SEDENKA, Jaroslav	0	entite	617
+470	FREC|N|SYS	Frec'N'Sys	0	encodage	621
+480	BENOIT.LANGLA|	BENOIT LINGLIN	0	encodage	625
+490	|’alimentation	l’alimentation	0	encodage	629
+500	FERN ¨ ¢ NDEZ GARC ¨ AA, YANICK	FERNANDEZ GARCIA JANIK	0	entite	633
+510	DJÃ©LÃ¢L	DJELAL	0	encodage	637
+520	Mikl¢s	Miklós	0	encodage	641
+530	FERN ¨ ¢ NDEZ, JOS ¨	FERNANDEZ JAVIER	0	entite	645
+540	BILLUEZ, ISTV ¨ ¢ N	BIRLOUEZ, Inès	0	entite	649
+550	S ¨ ¢ NCHEZ GOMEZ, MIREA	SANCHEZ GOMEZ, Mireya	0	entite	653
+560	UNIVERSIT ¨ ¤ DEGLI STUDI DI SINGH MARK	SIGMA Clermont	0	entite	657
+570	BÄLTER, HÃ¥kan	BÄLTER, HÅKAN	0	entite	661
+580	SNORRE K HERNA¦SS	Hernæss, Snorre K	0	entite	665
+590	Soci§té	Société	0	encodage	669
+600	ChÃªne	Chêne	0	encodage	673
+610	Benoí®t	Benoît	0	encodage	677
+620	(INSERM°	(INSERM)	0	encodage	681
+630	(PARIS 6°	(PARIS 6)	0	encodage	685
+640	FRANA§OIS	FRANÇOIS	0	encodage	689
+650	Franí§ois	François	0	encodage	693
+660	[.'EXPLOITATION	L'EXPLOITATION	0	encodage	697
+670	SJ\\DIN	SJÖDIN	0	encodage	701
+680	STE]PHANE	STÉPHANE	0	encodage	705
+690	'S.A.E.M_E'	S.A.E.M.E	0	encodage	709
+700	TECHNIGAZ_	TECHNIGAZ	0	encodage	713
+710	(GRENOBLE₂SAS	(GRENOBLE 2) SAS	0	encodage	717
+720	MYD″L″	MYD'L	0	encodage	721
+730	MYD“L”	MYD'L	0	encodage	725
+740	i′	ì	0	encodage	729
+750	e′	é	0	encodage	733
+760	a′	à	0	encodage	737
+770	A′	À	0	encodage	741
+780	Liebherr•Mining Equipment Colmar SAS	Liebherr-Mining Equipment Colmar SAS	0	entite	745
+790	COMMISSARIAT Â L'ÉNERGIE ATOMIQUE ET AUX ÉNERGIES ALTERNATIVES (“CEA”)	COMMISSARIAT À L'ÉNERGIE ATOMIQUE ET AUX ÉNERGIES ALTERNATIVES	0	entite	749
+800	SOCIETE ANONYME DES EAUX MINERALES D'EVIAN et en abrégé“S.A.E.M.E.”	SOCIETE ANONYME DES EAUX MINERALES D'EVIAN et en abrégé S.A.E.M.E.	0	entite	753
+810	C\u0328	Ç	0	encodage	761
+820	LABORATOIRE FRANÇ-\u0327AIS DU FRACTIONNEMENT ET DES BIOTECHNOLOGIES	LABORATOIRE FRANÇAIS DU FRACTIONNEMENT ET DES BIOTECHNOLOGIES	0	entite	765
+830	Oglaza, Jean-Franć\u0327ois	Oglaza, Jean-François	0	entite	769
+840	NÃ¼TZEL GERT	NÜTZEL GERT	0	entite	773
+850	A¸	O\u0338	0	encodage	777
+860	AUDIGIE, JEAN·CHARLES	AUDIGIE, JEAN-CHARLES	0	entite	781
+870	é´	é	0	encodage	785
+880	UNIVERSIT? D’AIX-MARSEILLE	Université d'Aix-Marseille	0	entite	789
+890	BUREAU D’?TUDES BIOLOGIQUES SCIENTIFIQUES ET M?DICALES	Bureau d'études biologiques scientifiques et médicales	0	entite	793
+900	L’INSTITUT DE RECHERCHE EN SYSTEMES ELECTRONIQUES EMBARQUES	Institut de recherche en systèmes électroniques embarqués	0	entite	797
+910	COMMISSARIAT A L’ENERGIE ATOMIQUE ET AUX ENERGIES ALTERNATIVES	Commissariat à l’énergie atomique et aux énergies alternatives	0	entite	801
+920	\x92	'	1	encodage	805
+930	\x96		1	encodage	806
+940	\x94		1	encodage	807
+950	\x82	é	1	encodage	808
+960	\x8a	è	1	encodage	809
+970	\x8b	ï	1	encodage	810
+980	\x9a	Ü	1	encodage	811
+990	\x81	ü	1	encodage	812
+995	Ã\x89	É	1	encodage	818
+996	Ã\x80	À	1	encodage	819
+1000	\x89	ë	1	encodage	813
+1010	β	ß	0	encodage	814
+1020	\x8c	ï	1	encodage	815
+1030	\x87	ç	1	encodage	816
+1040	\x93	ô	1	encodage	817
+1070	\x95	ò	1	encodage	820
+1080	\x90	É	1	encodage	821
+1090	\x99	Ö	1	encodage	822
+1100	\xa0	á	1	encodage	823
+1110	\u200b		1	encodage	824
+1120	公司		0	encodage	825
+1130	Ãº	Ú	0	encodage	826
+1140	Ã¨	É	0	encodage	827
+1150	Ã¼	Ü	0	encodage	828
+1160	Ã«	Ë	0	encodage	829
+1170	A«	Ë	0	encodage	830
+1180	Ã©	É	0	encodage	831
+1190	A©	É	0	encodage	832
+1200	Ã´	Ô	0	encodage	833
+1210	Ã®	î	0	encodage	834
+1220	Ã¿	Ó	0	encodage	835
+1230	L¿	L'	0	encodage	836
+1240	¿	-	0	encodage	837
+1250	ï¿½	É	0	encodage	838
+1260	 ¨ 1 	Ü	0	encodage	839
+1270	#34		0	encodage	840
+1280	 (25%)		0	encodage	841
+1290	\\n		0	encodage	842
+1300	=		0	encodage	843
+1310	´	'	0	encodage	844
+1320	′	'	0	encodage	845
+1330	\u0301	'	0	encodage	846
+1340	`	'	0	encodage	847
+1350	•\s?		1	encodage	848
+1360	\.?\*{1,}		1	encodage	849
+1370	^:\s{0,}		1	encodage	850
+1380	\s{0,}:\s{0,}$		1	entite	851
+1390	^;\s{0,}		1	encodage	852
+1400	\s{0,};\s{0,}$		1	entite	853
+1410	^03;		1	encodage	854
+1420	\s{0,}\[$		1	encodage	855
+1430	\[FR\]|\(FR\)		1	encodage	856
+1440	_	-	0	encodage	857
+1450	‐	-	0	encodage	858
+1460	–		0	encodage	859
+1470	—	 	0	encodage	860
+1480	‘		0	encodage	861
+1490	’		0	encodage	862
+1500	“		0	encodage	863
+1510	”		0	encodage	864
+1520	{grave over ( )}		0	entite	865
+1530	{dot over (o)}	ó	0	entite	866
+1540	{hacek over (o)}	ô	0	entite	867
+1550	{hacek over (s)}	s	0	entite	868
+1560	{hacek over (a)}	ă	0	entite	869
+1570	{dot over (O)}	Ô	0	entite	870
+1580	{dot over (A)}	À	0	entite	871
+1590	{hacek over (e)}	ë	0	entite	872
+1600	{hacek over (i)}	î	0	entite	873
+1610	ti{acute over (f)}	íf	0	entite	874
+1620	ë{umlaut over ( )}	é	0	entite	875
+1630	M{circumflex over (D)}DICALE	MÉDICALE	0	entite	876
+1640	TÃ\x9cRKE, Thomas	TÜRKE, Thomas	0	entite	878
+1650	|		0	encodage	880
+1660	 ¨ ¢ 	A	0	encodage	881
+1670	¤		0	encodage	882
+1680	Ã§	Ç	0	encodage	883
+1690	§$		1	encodage	884
+1700	\xad		1	encodage	885
+1710	Ã³	Ó	0	encodage	886
+1720	Å	À	0	encodage	887
+1730	Ϊ	Ï	0	encodage	888
+1740	 −		0	encodage	889
+1750	\s?\}$		1	encodage	890

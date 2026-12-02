@@ -3,7 +3,6 @@
 
 import glob
 import os
-import re
 import zipfile
 
 import pandas as pd
@@ -11,12 +10,11 @@ from lxml import etree
 
 from utils import swift
 
-from patstat import text_functions as tf
+from patstat.participants.identifiers import clean_siren_value as clean_siren
 
 # directory where the files are
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 
-COOKIE_NAME = "JSESSIONID"
 
 
 def dezip_inpi_dos(inpi_path: str) -> str:
@@ -90,28 +88,6 @@ def get_siren_inpi(inpi_path: str) -> pd.DataFrame:
     result = siren_inpi[~pd.isna(siren_inpi['siren'])]
 
     return result
-
-
-def clean_siren(string: str) -> object:
-    """   This function verify if the SIREN in input has 9 characters with digits after cleaning (spaces, punctuations)
-
-    param string: SIREN to clean
-    type string: string
-
-    :return:  the given SIREN if he's OK, None otherwise
-
-    """
-
-    siren_regex = re.compile(r'^\d{9,9}$')
-    siren_clean = tf.remove_all_spaces(tf.remove_punctuations(string))
-    if not pd.isnull(siren_clean):
-        mo = siren_regex.search(siren_clean.replace(" ", ""))
-        if (mo is None) or (siren_clean == '000000000'):
-            return None
-        else:
-            return siren_clean
-    else:
-        return None
 
 
 def clean_siren_table(siren_table: pd.DataFrame, siren_var: str, name_var: str) -> pd.DataFrame:

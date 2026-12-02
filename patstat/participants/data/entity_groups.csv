@@ -1,0 +1,6 @@
+# groups subject to the entity rules: selection = regex on the normalized name (normalize_pm) of the source name or the harmonized name
+# exclusion = regex on the source name (lowercase, without accents); fr_records = Paysage records of the French entities of the group
+# translit_forms = 1 if the forms and sites of the name are also reliable in transliteration offices (CN, JP...)
+group	selection	exclusion	fr_records	translit_forms
+airbus operations	^airbus operations$		V3mUC	0
+stmicroelectronics	^st ?micro|^sgs thomson micro	meyer|ericsson|nxp|philips|wireless	K1Rjw 9ev7q wb4qp wr98f x3u4e u3vje vmtvv 7mtjq	1

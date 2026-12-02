@@ -2,91 +2,32 @@
 # coding: utf-8
 
 import os
-import time
-import concurrent.futures
 
 import numpy as np
 import pandas as pd
 import requests
-import logging
 import threading
-import sys
-from retry import retry
 
 from utils import swift
 
 from patstat import p05b_clean_participants as cp
 from patstat import dtypes_patstat_declaration as types
 from patstat import text_functions as tf
+from functools import partial
+
+from patstat import parallel
+from patstat.participants import names
+from patstat.participants.propagation import propagate
+from patstat.parallel import get_logger
+
+subset_df = partial(parallel.subset_df, part=0.01)
+res_futures = partial(parallel.res_futures, max_workers=101)
 
 # directory where the files are
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 
 # Ensuite on va choisir pour chaque cluster mis en avant dans chaque famille,
 # le nom qu'on va garder. On ne fait la sélection que sur les nouveaux clusters
-
-def get_logger(name):
-    """
-    This function helps to follow the execution of the parallel computation.
-    """
-    loggers = {}
-    if name in loggers:
-        return loggers[name]
-    logger = logging.getLogger(name)
-    logger.setLevel(logging.DEBUG)
-    fmt = '%(asctime)s - %(threadName)s - %(levelname)s - %(message)s'
-    formatter = logging.Formatter(fmt)
-
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setFormatter(formatter)
-    logger.addHandler(ch)
-
-    loggers[name] = logger
-    return loggers[name]
-
-
-def subset_df(df: pd.DataFrame) -> dict:
-    """
-    This function divides the initial df into subsets which represent ca. 10 % of the original df.
-    The subsets are put into a dictionary with 10-11 pairs key-value.
-    Each key is the df subset name and each value is the df subset.
-    """
-    prct10 = int(round(len(df) / 100, 0))
-    dict_nb = {}
-    df = df.reset_index().drop(columns="index")
-    indices = list(df.index)
-    listes_indices = [indices[i:i + prct10] for i in range(0, len(indices), prct10)]
-    i = 1
-    for liste in listes_indices:
-        min_ind = np.min(liste)
-        max_ind = np.max(liste) + 1
-        dict_nb["df" + str(i)] = df.iloc[min_ind: max_ind, :]
-        i = i + 1
-
-    return dict_nb
-
-
-def res_futures(dict_nb: dict, query) -> pd.DataFrame:
-    """
-    This function applies the query function on each subset of the original df in a parallel way
-    It takes a dictionary with 10-11 pairs key-value. Each key is the df subset name and each value is the df subset
-    It returns a df with the IdRef.
-    """
-    global jointure
-    res = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=101, thread_name_prefix="thread") as executor:
-        # Start the load operations and mark each future with its URL
-        future_to_req = {executor.submit(query, df): df for df in dict_nb.values()}
-        for future in concurrent.futures.as_completed(future_to_req):
-            req = future_to_req[future]
-            try:
-                data = future.result()
-                res.append(data)
-                jointure = pd.concat(res)
-            except Exception as exc:
-                print('%r generated an exception: %s' % (req, exc), flush=True)
-
-    return jointure
 
 
 def select_nice_name(name_table: pd.DataFrame, family_var: str, source_name_var: str, cluster_name_var: str,
@@ -145,8 +86,10 @@ def clean_name_to_nice(name: str) -> str:
 
     """
 
-    pattern_to_remove = '^dr '
-    s1 = tf.remove_words(name, pattern_to_remove)
+    # same titles removed as for deduplication (p05b)
+    s1 = name
+    for pattern in names.TITLE_PATTERNS:
+        s1 = tf.remove_words(s1.lower(), pattern)
     string_clean = tf.remove_first_end_spaces(
         tf.remove_multiple_spaces(tf.remove_punctuations(s1.lower(), list_punct_except=["'", "-", "."])))
 
@@ -160,44 +103,13 @@ def clean_name_to_nice(name: str) -> str:
 # l'inventeur au lieu du pays de résidence. On va donc affecter pour une famille et un nom donné le même pays :
 # celui qui a le plus d'occurences.
 
-def get_max_occurences_from_list(one_list: list) -> str:
-    """
-    Get the most common name in a list
-    :param one_list: list with names
-    :return:
-    """
-    max_occurr = max(one_list, key=one_list.count)
-    return max_occurr
+
+SEX_URL = "http://185.161.45.213/persons/persons/_gender"
+SEX_TIMEOUT = 10
+SEX_COLUMNS = ["name_corrige", "sex", "proba", "occurence", "error", "type_erreur"]
 
 
-def affectation_most_occurences(table_to_fill: pd.DataFrame, famtype: str, var_to_fill: str,
-                                var_to_match: str) -> pd.DataFrame:
-    """
-
-    :param table_to_fill: df with info we want to complete/correct
-    :param famtype: patent family
-    :param var_to_fill: variable we want to complete/correct
-    :param var_to_match: participant name
-    :return: df where for each participant name in a family only the most common value of the var_to_fill is kept
-    """
-    # dans une famille, pour un même nom, quand il y a plusieurs pays, on prend celui le plus fréquent
-
-    table_var_filled = table_to_fill.groupby([famtype, var_to_match]).agg({var_to_fill: list}).reset_index()
-    table_var_filled['var_selected'] = table_var_filled[var_to_fill].apply(get_max_occurences_from_list)
-    table_filled_ss_doublon = table_var_filled[table_var_filled['var_selected'] != ''].drop(columns={var_to_fill})
-    table_extrapol = pd.merge(table_to_fill, table_filled_ss_doublon, how='left', on=[famtype, var_to_match])
-    for col in table_extrapol.columns:
-        table_extrapol[col] = table_extrapol[col].fillna('')
-    table_extrapol[var_to_fill] = table_extrapol['var_selected']
-    for col in table_extrapol.columns:
-        table_extrapol[col] = table_extrapol[col].fillna('')
-    table_extrapol = table_extrapol.drop(columns={'var_selected'})
-
-    return table_extrapol
-
-
-@retry(tries=3, delay=5, backoff=5)
-def get_sex_proba_from_name(name: str):
+def get_sex_proba_from_name(name: str, session: requests.Session = None):
     """   This function uses a dataesr API to get sex from name : it can be a first name or complete name. It gets the
     first occurence : best result
 
@@ -205,36 +117,30 @@ def get_sex_proba_from_name(name: str):
     type name: string
 
     :return:  4 variables : 'sexe', 'proba' (vaut entre 0 et 1), 'occurences' (le nombre d'occurences dans la base de
-    référence du prénom identifié dans la chaîne) et en dernier le résultat de l'appel API. (erreur, détecté,
-    non détecté)
+    référence du prénom identifié dans la chaîne) et en dernier le résultat de l'appel API (detected, not_detected) ;
+    a network or HTTP error (timeout, 429, 5xx...) is raised, to be counted and retried by the caller
 
     """
-
-    url_sexe_request = "http://185.161.45.213/persons/persons/_gender?q="
+    get = session.get if session is not None else requests.get
     headers = {"Authorization": f"Basic {os.getenv('DATAESR')}"}
-    proba = 0.0
-    r = requests.get(url_sexe_request + name, headers=headers)
-    if r.status_code != 200:
-        print(f"{name}: Failed while trying to access the URL", flush=True)
+    # params: the name is encoded in the URL (&, #, + ...)
+    r = get(SEX_URL, params={"q": name}, headers=headers, timeout=SEX_TIMEOUT)
+    r.raise_for_status()
+    resp = r.json()
+    if resp.get('status') != 'detected':
         return "", "", "", "not_detected"
-        # raise ConnectionError("Failed while trying to access the URL")
-    else:
-        if (r.json()['status']) == 'detected':
-            prem_occurr = r.json()['data'][0]['firstnames_detected'][0]
-            sexe = prem_occurr['gender']
-            if sexe == 'M':
-                proba = round(prem_occurr['proportion_M'])
-            if sexe == 'F':
-                proba = prem_occurr['proportion_F']
-            occurrences = prem_occurr['nb_occurrences_with_gender']
-            return sexe, proba, occurrences, 'detected'
-        else:
-            return "", "", "", "not_detected"
+    first_occurr = resp['data'][0]['firstnames_detected'][0]
+    sex = first_occurr['gender']
+    # same rule for both sexes: proportion of the detected sex, without rounding
+    proba = first_occurr.get(f'proportion_{sex}', 0.0) if sex in ('M', 'F') else 0.0
+    occurrences = first_occurr['nb_occurrences_with_gender']
+    return sex, proba, occurrences, 'detected'
 
 
 def get_sex_from_name_set(df_nom: pd.DataFrame) -> pd.DataFrame:
     """   This function uses a dataesr API to get sex from name. It takes a set of names and returns a dataframe with
-    API variables results for each name in the set
+    API variables results for each name in the set; a name in error has error = 'erreur' and type_erreur filled
+    (no name in the messages)
 
     param name: the set of names to get sex from
     type name: set
@@ -244,25 +150,47 @@ def get_sex_from_name_set(df_nom: pd.DataFrame) -> pd.DataFrame:
     """
     logger = get_logger(threading.current_thread().name)
     logger.info("start query gender")
-    dict_nom = {}
-    count = 0
-    start_time = time.time()
-    for row in df_nom.itertuples():
-        name = row.name_corrige
-        dict_tmp = {'sex': (get_sex_proba_from_name(name))[0], 'proba': (get_sex_proba_from_name(name))[1],
-                    'occurence': (get_sex_proba_from_name(name))[2], 'error': (get_sex_proba_from_name(name))[3]}
-        dict_nom[name] = dict_tmp
-        count += 1
-        if count % 1000 == 0:
-            print("Nombre de requêtes de nom effectuées : " + str(count) + " --  ")
-            print("--- %s seconds ---" % (time.time() - start_time))
-        if count % 5000 == 0:
-            pd.DataFrame.from_dict(dict_nom, orient='index').reset_index() \
-                .rename(columns={'index': 'name_corrige'}).to_csv('sex_names.csv', sep='|', index=False)
-    sex_table = pd.DataFrame.from_dict(dict_nom, orient='index').reset_index().rename(columns={'index': 'name_corrige'})
-
+    rows = []
+    with requests.Session() as session:
+        for name in df_nom["name_corrige"]:
+            try:
+                sex, proba, occurence, status = get_sex_proba_from_name(name, session)
+                rows.append((name, sex, proba, occurence, status, None))
+            except Exception as exc:
+                rows.append((name, "", "", "", "erreur", type(exc).__name__))
     logger.info("end query gender")
-    return sex_table
+    return pd.DataFrame(rows, columns=SEX_COLUMNS)
+
+
+def query_sex(names_df: pd.DataFrame) -> pd.DataFrame:
+    """parallel queries on the distinct names; empty DataFrame with the right columns if there is no result"""
+    if names_df.empty:
+        return pd.DataFrame(columns=SEX_COLUMNS)
+    res = res_futures(subset_df(names_df.reset_index(drop=True)), get_sex_from_name_set)
+    return res if not res.empty else pd.DataFrame(columns=SEX_COLUMNS)
+
+
+def sex_summary(res: pd.DataFrame, title: str) -> None:
+    print(f"{title}: {len(res)} names; statuses {res['error'].value_counts().to_dict()}", flush=True)
+    errors = res.loc[res["error"] == "erreur", "type_erreur"].value_counts()
+    if not errors.empty:
+        print(f"{title}: errors by type {errors.to_dict()}", flush=True)
+
+
+def collect_sex(names_df: pd.DataFrame) -> pd.DataFrame:
+    """first pass, second pass for the names in error, names still in error written to sex_erreurs.csv"""
+    res = query_sex(names_df)
+    sex_summary(res, "p06 sex first pass")
+    in_error = res.loc[res["error"] == "erreur", ["name_corrige"]]
+    if not in_error.empty:
+        res2 = query_sex(in_error)
+        sex_summary(res2, "p06 sex second pass")
+        res = pd.concat([res.loc[res["error"] != "erreur"], res2], ignore_index=True)
+    remaining = res.loc[res["error"] == "erreur"]
+    remaining.to_csv("sex_erreurs.csv", sep="|", index=False)
+    if not remaining.empty:
+        print(f"p06 sex: {len(remaining)} names still in error, listed in sex_erreurs.csv", flush=True)
+    return res
 
 
 def get_clean_ind():
@@ -296,22 +224,22 @@ def get_clean_ind():
 
     part_individuals['name_corrige'] = part_individuals['name_corrige'].apply(clean_name_to_nice)
 
-    part_individuals = affectation_most_occurences(part_individuals, 'docdb_family_id', 'country_corrected',
-                                                   'name_corrige')
+    # most frequent country for the same name in the family (empty values do not count)
+    part_individuals = propagate(part_individuals, ['docdb_family_id', 'name_corrige'], ['country_corrected'],
+                                mode="majority", overwrite=True)
 
     part_individuals_fin = part_individuals.copy()
     # Enfin on récupère le sexe par API pour les nouvelles personnes
 
+    # only names whose sex is missing on at least one row are queried (the result is only used for those rows)
     table_to_get_sex = part_individuals.loc[
-        (part_individuals['islatin']) & (part_individuals['name_corrige'] != '')].copy()
+        (part_individuals['islatin']) & (part_individuals['name_corrige'] != '')
+        & (part_individuals['sexe'] == '')].copy()
 
     df_get_sex = pd.DataFrame(data={"name_corrige": table_to_get_sex["name_corrige"].unique()})
+    print(f"p06 sex: {len(df_get_sex)} distinct names without sex to query", flush=True)
 
-    # sex_table = get_sex_from_name_set(df_get_sex)
-
-    sub_get_sex = subset_df(df_get_sex)
-
-    sex_table = res_futures(sub_get_sex, get_sex_from_name_set)
+    sex_table = collect_sex(df_get_sex)
 
     sex_table.to_csv('sex_table.csv', sep='|', index=False)
 
@@ -325,8 +253,9 @@ def get_clean_ind():
         part_individuals_fin[col] = part_individuals_fin[col].fillna('')
         part_individuals_fin[col] = part_individuals_fin[col].astype(str)
 
-    part_individuals_fin.loc[part_individuals["sexe"] == "", "sexe"] = part_individuals_fin.loc[
-        part_individuals["sexe"] == "", "sex"]
+    # mask computed on the merged table (its index is no longer that of part_individuals)
+    sex_missing = part_individuals_fin["sexe"] == ""
+    part_individuals_fin.loc[sex_missing, "sexe"] = part_individuals_fin.loc[sex_missing, "sex"]
 
     # part_individuals_fin['sexe'] = np.where(part_individuals_fin['sexe'] == '', part_individuals_fin['sex'],
     #                                        part_individuals_fin['sexe'])

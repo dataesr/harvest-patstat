@@ -2,13 +2,12 @@
 # coding: utf-8
 
 import os
-import re
 from utils import swift
 
-import numpy as np
 import pandas as pd
 
 from patstat import dtypes_patstat_declaration as types
+from patstat.participants.identifiers import split_siret_tuples
 
 # directory where the files are
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
@@ -57,43 +56,16 @@ def part_final():
     particip.loc[particip["name_corrected"] == "", "name_corrected"] = particip.loc[
         particip["name_corrected"] == "", "name_source"]
 
-    particip.loc[(particip["siret"].notna()) & (particip["siret"].str.findall(r"\(\'")), "siret2"] = particip.loc[
-        (particip["siret"].notna()) & (particip["siret"].str.findall(r"\(\'")), "siret"].replace(r"\(\'|\'|\)", "",
-                                                                                                 regex=True).str.split(
-        ",")
-
-    siret = {"key_appln_nr_person": [], "siret": [], "siret3": []}
-
-    for _, r in particip.loc[particip["siret2"].notna()].iterrows():
-        key = r.key_appln_nr_person
-        sir = r.siret
-        s2 = []
-        for i in r.siret2:
-            res = re.sub("\s+", "", i)
-            s2.append(res)
-        siret["key_appln_nr_person"].append(key)
-        siret["siret"].append(sir)
-        siret["siret3"].append(s2)
-
-    sup_esp = pd.DataFrame(data=siret)
-
-    particip = pd.merge(particip, sup_esp, on=["key_appln_nr_person", "siret"], how="left")
-
-    particip = particip.drop(columns="siret2").rename(columns={"siret3": "siret2"})
-
-    particip.loc[particip["siret2"].notna(), "siren2"] = particip.loc[particip["siret2"].notna(), "siret2"].apply(
-        lambda a: ", ".join([item[0:9] for item in a]))
-
-    particip.loc[particip["siret2"].notna(), "siret2"] = particip.loc[particip["siret2"].notna(), "siret2"].apply(
-        lambda a: ", ".join(a))
-
-    particip.loc[particip["siret2"].notna(), "siret"] = particip.loc[particip["siret2"].notna(), "siret2"]
-
-    particip.loc[particip["siren2"].notna(), "siren"] = particip.loc[particip["siren2"].notna(), "siren2"]
-
-    particip = particip.drop(columns=["siret2", "siren2"])
+    # siret written as tuples "('...', '...')": cleaned list and matching siren
+    siret_clean, siren_clean = split_siret_tuples(particip["siret"])
+    particip.loc[siret_clean.notna(), "siret"] = siret_clean[siret_clean.notna()]
+    particip.loc[siren_clean.notna(), "siren"] = siren_clean[siren_clean.notna()]
 
     particip.to_csv('part_p08.csv', sep='|', index=False, encoding="utf-8")
+    # new part_p08.csv: the pre-harmonisation copy from the previous session (correctp08b) is stale
+    for stale in ["part_p08_avant_harmonisation.csv", "part_init_p05_avant_harmonisation.csv"]:
+        if os.path.exists(stale):
+            os.remove(stale)
     swift.upload_object('patstat', 'part_p08.csv')
 
     # création de la table participants
@@ -108,7 +80,7 @@ def part_final():
 
     # création de la table idext
 
-    part_idext = particip[['key_appln_nr_person', 'siren', 'siret', 'id_paysage', 'rnsr', 'grid']]
+    part_idext = particip[['key_appln_nr_person', 'siren', 'siret', 'id_paysage', 'rnsr', 'grid', 'idref', 'ror']]
 
     idext1 = pd.melt(frame=part_idext, id_vars='key_appln_nr_person', var_name='id_type', value_name='id_value')
 

@@ -5,6 +5,7 @@ import re
 import zipfile
 from io import BytesIO
 
+import numpy as np
 import pandas as pd
 import requests
 from bs4 import BeautifulSoup
@@ -13,6 +14,8 @@ from bs4 import BeautifulSoup
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 
 CPC = "https://www.cooperativepatentclassification.org/"
+# CPC scheme version (file CPCSchemeXML<version>.zip); changes often: check on the CPC website
+CPC_VERSION = os.getenv("CPC_SCHEME_VERSION", "202608")
 
 
 def request(str_url: str) -> object:
@@ -20,6 +23,7 @@ def request(str_url: str) -> object:
     This function takes a URL (string), gets its content, creates a zipfile object and returns this object.
     """
     req = requests.get(str_url)
+    req.raise_for_status()
     zf = zipfile.ZipFile(BytesIO(req.content))
     return zf
 
@@ -93,7 +97,7 @@ def lib_cpc():
 
     # /!\ CPC Scheme XML file changes often. Check the current file and URL /!\
 
-    url_scheme = f"{CPC}sites/default/files/cpc/bulk/CPCSchemeXML202605.zip"
+    url_scheme = f"{CPC}sites/default/files/cpc/bulk/CPCSchemeXML{CPC_VERSION}.zip"
     zf_scheme = request(url_scheme)
 
     # gets all the filenames in the zipped folder
@@ -136,13 +140,10 @@ def lib_cpc():
 
     # get the higher level symbol for symbols from level "8" and upwards
     # with these, we can pick the first part of the title which indicates the hierarchy
-    df_scheme["CPC joint"] = ""
-
-    for _, r in df_scheme.iterrows():
-        if r["level"] in ["2", "4", "5", "7"]:
-            r["CPC joint"] = r["sort-key"]
-        else:
-            r["CPC joint"] = r["section"] + r["class"] + r["subclass"] + r["group"] + "/00"
+    title_levels = df_scheme["level"].isin(["2", "4", "5", "7"])
+    df_scheme["CPC joint"] = np.where(title_levels, df_scheme["sort-key"],
+                                      df_scheme["section"] + df_scheme["class"] + df_scheme["subclass"] +
+                                      df_scheme["group"] + "/00")
 
     kind_cpc = ["2", "4", "5", "7", "8"]
 
@@ -163,13 +164,8 @@ def lib_cpc():
     df_scheme = pd.merge(df_scheme, df_scheme_title, on="CPC joint", how="left")
     df_scheme = pd.merge(df_scheme, df_scheme_title2, on="sort-key2", how="left")
 
-    df_scheme["title"] = ""
-
-    for _, r in df_scheme.iterrows():
-        if r["level"] not in ["2", "4", "5", "7"]:
-            r["title"] = r["pre_title"] + " - " + r["second_title"]
-        else:
-            r["title"] = r["texte"]
+    df_scheme["title"] = np.where(df_scheme["level"].isin(["2", "4", "5", "7"]), df_scheme["texte"],
+                                  df_scheme["pre_title"] + " - " + df_scheme["second_title"])
 
     df_scheme = df_scheme.drop(
         columns=["ipc-concordant", "texte", "section", "class", "subclass", "group", "subgroup", "CPC joint",

@@ -1,9 +1,8 @@
 import os
-import logging
-import sys
 from pymongo import MongoClient
 from retry import retry
 from timeit import default_timer as timer
+from patstat.parallel import get_logger
 
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 
@@ -13,26 +12,6 @@ client = MongoClient(host=os.getenv("MONGO_URI"), connect=True, connectTimeoutMS
 
 global db
 db = client['citpat']
-
-
-def get_logger(name):
-    """
-    This function helps to follow the execution of the parallel computation.
-    """
-    loggers = {}
-    if name in loggers:
-        return loggers[name]
-    logger = logging.getLogger(name)
-    logger.setLevel(logging.DEBUG)
-    fmt = '%(asctime)s - %(threadName)s - %(levelname)s - %(message)s'
-    formatter = logging.Formatter(fmt)
-
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setFormatter(formatter)
-    logger.addHandler(ch)
-
-    loggers[name] = logger
-    return loggers[name]
 
 
 @retry(delay=200, tries=3)

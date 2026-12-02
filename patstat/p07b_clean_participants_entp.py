@@ -2,13 +2,14 @@
 # coding: utf-8
 
 import os
-import re
 
 import numpy as np
 import pandas as pd
 
 from patstat import dtypes_patstat_declaration as types
-from patstat import text_functions as tf
+from patstat.participants.identifiers import complete_siren_from_siret, clean_siren_value as clean_siren
+from patstat.participants.names import normalize_pm
+from patstat.participants.propagation import propagate
 
 from utils import swift
 
@@ -16,82 +17,28 @@ from utils import swift
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
 
 
-def clean_siren(string: str) -> object:
-    """   This function verify if the SIREN in input has 9 characters with digits after cleaning (spaces, punctuations)
-
-    param string: SIREN to clean
-    type string: string
-
-    :return:  the given SIREN if he's OK, None otherwise
-
-    """
-
-    siren_regex = re.compile(r'^\d{9,9}$')
-    siren_clean = tf.remove_all_spaces(tf.remove_punctuations(string))
-    if not pd.isnull(siren_clean):
-        mo = siren_regex.search(siren_clean.replace(" ", ""))
-        if (mo is None) or (siren_clean == '000000000'):
-            return None
-        else:
-            return siren_clean
-    else:
-        return None
-
-
 # matcher SIREN
 
-def extrapolation(table_to_fill: pd.DataFrame, famtype: str, var_to_fill: str, var_to_match: str) -> pd.DataFrame:
-    """
-    This function fills the variable 'var_to_fill' when the value is missing in the table 'table_to_fill' for the same
-    'famtype' and the same 'var_to_match'
 
-    param name the name to get pretty
-    type name string
-
-    return  a string, the pretty name  - we keep "-" for exemple for double names ('Jean-Pierre)
-
-    """
-
-    table_var_filled = table_to_fill.loc[
-        table_to_fill[var_to_fill] != '', [famtype, var_to_fill, var_to_match]].drop_duplicates() \
-        .rename(columns={var_to_fill: 'var_completed'})
-    table_ss_doublon_count = table_var_filled.groupby([famtype, var_to_match]).count()
-    table_ss_doublon = table_ss_doublon_count[table_ss_doublon_count['var_completed'] == 1].reset_index() \
-        .drop(columns={'var_completed'})
-    table_var_filled_ss_db = pd.merge(table_var_filled, table_ss_doublon, how='inner', on=[famtype, var_to_match])
-    table_extrapol = pd.merge(table_to_fill, table_var_filled_ss_db, how='left', on=[famtype, var_to_match])
-    table_extrapol[var_to_fill] = table_extrapol[var_to_fill].replace(np.nan, '')
-    table_extrapol[var_to_match] = table_extrapol[var_to_match].replace(np.nan, '')
-    table_extrapol[var_to_fill] = np.where(table_extrapol[var_to_fill] == '', table_extrapol['var_completed'],
-                                           table_extrapol[var_to_fill])
-    table_extrapol = table_extrapol.drop(columns={'var_completed'})
-    for col in table_extrapol.columns:
-        table_extrapol[col] = table_extrapol[col].fillna('')
-
-    return table_extrapol
+def key_filled(df: pd.DataFrame, key: list) -> pd.Series:
+    """rows where all the columns of key are filled: part_entp is read with fillna(''), and propagate only
+    looks at NaN; without this mask, rows without a corrected name (or without psn_id) in the same family share
+    the empty key and swap country and siren (one applicant's siren transferred to another applicant of the family)"""
+    return df[key].apply(lambda col: col.astype(str).str.strip() != "").all(axis=1)
 
 
-def get_max_occurences_from_list(one_list: list) -> str:
-    max_occurr = max(one_list, key=one_list.count)
-    return max_occurr
+def key_name(df: pd.DataFrame) -> pd.Series:
+    """corrected name, or else normalised source name (prefixed so as not to be mistaken for a corrected name): two
+    rows without a corrected name are matched only if their source names are identical once normalised"""
+    nc = df["name_corrected"].astype(str).str.strip()
+    src = "source:" + df["name_source"].fillna("").astype(str).map(normalize_pm)
+    return nc.where(nc != "", src.where(src != "source:", ""))
 
 
-def affectation_most_occurences(table_to_fill: pd.DataFrame, famtype: str, var_to_fill: str,
-                                var_to_match: str) -> pd.DataFrame:
-    # dans une famille, pour un même nom, quand il y a plusieurs pays, on prend celui le plus fréquent
-
-    table_var_filled = table_to_fill.groupby([famtype, var_to_match]).agg({var_to_fill: list}).reset_index()
-    table_var_filled['var_selected'] = table_var_filled[var_to_fill].apply(get_max_occurences_from_list)
-    table_filled_ss_doublon = table_var_filled[table_var_filled['var_selected'] != ''].drop(columns={var_to_fill})
-    table_extrapol = pd.merge(table_to_fill, table_filled_ss_doublon, how='left', on=[famtype, var_to_match])
-    for col in table_extrapol.columns:
-        table_extrapol[col] = table_extrapol[col].fillna('')
-    table_extrapol[var_to_fill] = table_extrapol['var_selected']
-    for col in table_extrapol.columns:
-        table_extrapol[col] = table_extrapol[col].fillna('')
-    table_extrapol = table_extrapol.drop(columns={'var_selected'})
-
-    return table_extrapol
+def propagate_filled_key(df: pd.DataFrame, key: list, columns: list, **kwargs) -> pd.DataFrame:
+    """propagate restricted to rows whose key is filled (donors and receivers)"""
+    ok = key_filled(df, key)
+    return propagate(df, key, columns, donors=ok, receivers=ok, **kwargs)
 
 
 def get_clean_entp():
@@ -125,10 +72,7 @@ def get_clean_entp():
     part_entp1['siren'] = np.where(part_entp1['siren'].isna(), part_entp1['siren_nouv'], part_entp1['siren'])
     part_entp2 = part_entp1.drop(columns='siren_nouv').drop_duplicates().copy()
 
-    part_entp2["siren2"] = part_entp2["siret"].apply(lambda a: a[0:9])
-    part_entp2["siren3"] = np.where(part_entp2["siren"] == "", part_entp2["siren2"], part_entp2["siren"]).copy()
-    part_entp2["siren"] = part_entp2["siren3"].copy()
-    part_entp2 = part_entp2.drop(columns=["siren2", "siren3"])
+    part_entp2["siren"] = complete_siren_from_siret(part_entp2["siren"], part_entp2["siret"])
 
     # Identification des participants dont il manque les SIREN pour recherche semi_manuelle
 
@@ -149,10 +93,13 @@ def get_clean_entp():
     # extrapolations  -  les fonctions sont dans le fichier 'extrapolation_functions.py'
 
     # si on a le même nom dans la même famille, on extrapole le pays
-    part_entp3 = extrapolation(part_entp2, 'inpadoc_family_id', 'country_corrected', 'name_corrected')
+    part_entp2["key_name"] = key_name(part_entp2)
+    part_entp3 = propagate_filled_key(part_entp2, ['inpadoc_family_id', 'key_name'], ['country_corrected'],
+                                      mode="unique")
 
     # si on a le même nom dans la même famille, on extrapole le siren
-    part_entp4 = extrapolation(part_entp3, 'inpadoc_family_id', 'siren', 'name_corrected')
+    part_entp4 = propagate_filled_key(part_entp3, ['inpadoc_family_id', 'key_name'], ['siren'], mode="unique")
+    part_entp4 = part_entp4.drop(columns="key_name")
 
     # pour une liste de psn_id qui sont sûrs, on va extrapoler
     # - on extrapole mais on ne prend en compte les changements que pour les
@@ -161,26 +108,29 @@ def get_clean_entp():
     swift.download_object('patstat', 'psn_id_valids.txt', 'psn_id_valids.txt')
     psn_id_valids = pd.read_csv('psn_id_valids.txt', sep='|',
                                 dtype={'psn_id': str}).drop_duplicates()
-    set_psn_id_valids = set(psn_id_valids['psn_id'])
+    set_psn_id_valids = set(psn_id_valids['psn_id'].str.strip())
+
+    def psn_valid(df):
+        # psn_id read as a number in part_entp: compare as text (otherwise no row is recognised)
+        return df['psn_id'].map(lambda x: str(x).split('.')[0]).isin(set_psn_id_valids)
 
     part_entp4['name_psn'] = part_entp4['name_corrected']
 
-    part_entp5 = affectation_most_occurences(part_entp4, 'inpadoc_family_id', 'name_psn', 'psn_id')
+    part_entp5 = propagate_filled_key(part_entp4, ['inpadoc_family_id', 'psn_id'], ['name_psn'], mode="majority",
+                                      overwrite=True)
 
-    part_entp5['name_corrected'] = np.where(part_entp5['psn_id'].isin(set_psn_id_valids), part_entp5['name_psn'],
+    part_entp5['name_corrected'] = np.where(psn_valid(part_entp5), part_entp5['name_psn'],
                                             part_entp5['name_corrected'])
 
     part_entp5['siren_psn'] = part_entp5['siren']
-    part_entp5['fam'] = 1
+    part_entp_final = propagate_filled_key(part_entp5, ['psn_id'], ['siren_psn'], mode="majority", overwrite=True)
 
-    part_entp_final = affectation_most_occurences(part_entp5, 'fam', 'siren_psn', 'psn_id')
-
-    part_entp_final['siren'] = np.where(part_entp_final['psn_id'].isin(set_psn_id_valids), part_entp_final['siren_psn'],
-                                        part_entp_final['siren'])
-
-    # on ne prend pas en compte les extrapolations de siren par psn_id pour les pays étrangers
-    part_entp_final.loc[
-        (~part_entp_final['country_corrected'].isin(['FR', ''])) & (part_entp_final["virgule"] == "non"), "siren"] = ""
+    # siren extrapolations by psn_id are not taken into account for foreign countries; SIREN already
+    # present (part_entp, INPI, SIRET, same name in the family) are kept: some foreign companies have a
+    # SIREN (establishment in France, e.g. Volkswagen AG 853801629)
+    france = part_entp_final['country_corrected'].isin(['FR', ''])
+    part_entp_final['siren'] = np.where(psn_valid(part_entp_final) & france,
+                                        part_entp_final['siren_psn'], part_entp_final['siren'])
 
     part_entp_final = part_entp_final.drop(columns="virgule")
 

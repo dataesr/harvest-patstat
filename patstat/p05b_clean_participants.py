@@ -13,6 +13,7 @@ from utils import swift
 
 from patstat import dtypes_patstat_declaration as types
 from patstat import text_functions as tf
+from patstat.participants import names
 
 # directory where the files are
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
@@ -62,42 +63,13 @@ def get_part_to_deduplicate_by_fam(part_table: pd.DataFrame, famtype: str, name_
 # On groupe
 
 def get_initial_info(text: str) -> bool:
-    """ This function tests if the string contains initials : names of persons with initials alone like 'P. Andrews'
-
-    param text: the string to be tested for initials
-    type text: string
-
-    :return: a boolean that returns True if there is at least one initial in the string, False otherwise
-
-    """
-
-    list_words = text.split(' ')
-    list_init = [mot for mot in list_words if len(mot) == 1]
-    init = False
-    if list_init:
-        init = True
-
-    return init
+    """True if the name contains a lone initial ('P. Andrews' cleaned into 'p andrews')"""
+    return names.has_initials(text)
 
 
 def get_multinames_info(name: str) -> bool:
-    """   This function tests the number of words separated by the separator in input
-
-    param name: the string to be tested for number of words
-    type name: string
-    param separator: the character that is meant to separate the words in the string
-    type separator: string
-
-    :return: a boolean that returns True if there are more than two words separated, False otherwise
-
-    """
-    separator = [",", ";", "/", ",,"]
-    multin = False
-    for sep in separator:
-        if len(name.split(sep)) > 2:
-            multin = True
-
-    return multin
+    """True if the name contains several names separated by , ; / or ,,"""
+    return names.is_multi_name(name)
 
 
 def get_dict_cluster_name(fam_table: pd.DataFrame, name_var: str, function_dict_score) -> dict:
@@ -118,9 +90,7 @@ def get_dict_cluster_name(fam_table: pd.DataFrame, name_var: str, function_dict_
     dict_clusters = {}
     # get_clean_name est défini dans le fichier 'text_functions.py'
     # on crée les variables 'init' et 'multin' qui sont des indicateurs utilisés dans les comparaisons entre noms
-    family_table['name_clean'] = family_table[name_var].apply(tf.get_clean_name,
-                                                              list_pattern_to_remove=['^dr ', '^mme ', ' mme ',
-                                                                                      r'\d\)'])
+    family_table['name_clean'] = family_table[name_var].apply(names.clean, patterns_to_remove=names.TITLE_PATTERNS)
     family_table['init'] = family_table['name_clean'].apply(get_initial_info)
     family_table['multin'] = family_table[name_var].apply(get_multinames_info)
     family_table['len_name'] = family_table['name_clean'].apply(len)
@@ -255,7 +225,7 @@ def get_dict_score_individus(dict_clusters: dict, name: str) -> dict:
     dict_score = {}
     # 'init' est la variable qui indique si name1 comprend une ou des initiales
     # 'multin' indique si name1 comprend plus de 2 noms (càd qu'il y a les 2ème et éventuellement 3èmes prénoms)
-    name1 = tf.get_clean_name(name, list_pattern_to_remove=['^dr ', '^mme ', ' mme '])
+    name1 = names.clean(name, names.TITLE_PATTERNS)
     init = get_initial_info(name1)
     multin = get_multinames_info(name)
     # on parcourt 'dict_clusters', qui est le dictionnaire de groupes (noms rapprochés) déjà identifiés
@@ -269,7 +239,7 @@ def get_dict_score_individus(dict_clusters: dict, name: str) -> dict:
             if name1 == name2:
                 dict_score[name2] = 100
             else:
-                if init == 0 & multin == 0:
+                if init == 0 and multin == 0:
                     # fuzz.token_sort_ratio match lorsque les mots sont dans un ordre différent
                     # (cas étendu de la distance de Levenshtein)
                     # gère par exemple le cas "Jacque stanton" et "Stanton jacques"

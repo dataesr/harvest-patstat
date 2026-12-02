@@ -5,21 +5,29 @@ import os
 
 import pandas as pd
 import xgboost as xgb
-import numpy as np
 
 from utils import swift
 
 from patstat import dtypes_patstat_declaration as types
 from patstat import csv_files_querying as cfq
 from patstat import text_functions as tf
+from patstat.participants import names
+from patstat.participants.propagation import propagate
+from patstat.participants.similarity import CONSISTENCY_THRESHOLD, score_pp
+
+import numpy as np
 
 import unidecode
 
-global liste_uni
-global liste_latin
-
 # directory where the files are
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
+
+# position of a participant in a family, and columns taken over from the history
+POSITION_KEY = ["docdb_family_id", "applt_seq_nr", "invt_seq_nr", "doc_std_name_id"]
+HISTORY_COLUMNS = ["siren", "siret", "id_paysage", "rnsr", "grid", "sexe", "type", "idref", "oc", "ror",
+                       "name_corrected", "category_libelle", "esri"]
+# identifiers attached to the person designated by the corrected name (emptied with it when it is wrong)
+PERSON_COLUMNS = ["idref", "sexe", "oc"]
 
 DICT = {"tls207": {'sep': ',', 'chunksize': 10000000, 'dtype': types.tls207_types},
         "tls206": {'sep': ',', 'chunksize': 3000000, 'dtype': types.tls206_types}
@@ -374,59 +382,69 @@ def utf():
     return liste_uni, liste_latin
 
 
+def _shifted_names(prt: pd.DataFrame, invt: pd.Series, col: str) -> list:
+    """index of the inventors whose column col is the source name of ANOTHER inventor of the same application and
+    does not resemble their own source name"""
+    nc = prt[col]
+    cand = invt & nc.notna() & (nc.astype(str).str.strip() != "")
+    if not cand.any():
+        return []
+    n_corr = nc[cand].apply(names.normalize_pp)
+    n_src = prt.loc[cand, "name_source"].apply(names.normalize_pp)
+    diff = (n_corr != n_src) & (n_corr != "")
+    diff[diff] = [score_pp(c, s) < CONSISTENCY_THRESHOLD and set(c.split()) != set(s.split())
+                  for c, s in zip(n_corr[diff], n_src[diff])]
+    suspects = diff[diff].index
+    if len(suspects) == 0:
+        return []
+    # source names of the inventors of the applications concerned
+    applications = prt.loc[suspects, "key_appln_nr"]
+    others = prt.loc[invt & prt["key_appln_nr"].isin(set(applications))]
+    sources = {}
+    for idx, appln, src in zip(others.index, others["key_appln_nr"], others["name_source"].apply(names.normalize_pp)):
+        if src:
+            sources.setdefault(appln, []).append((idx, src))
+    return [i for i, appln, c in zip(suspects, applications, n_corr[suspects])
+            if any(j != i and score_pp(c, s) >= CONSISTENCY_THRESHOLD for j, s in sources.get(appln, []))]
+
+
+def remove_shifted_names(prt: pd.DataFrame, step: str = "") -> pd.DataFrame:
+    """
+    inventor whose corrected name is the source name of ANOTHER inventor of the same application (and does not
+    resemble their own source name): name copied by rank from an application of the family where the inventor order
+    differs (PATSTAT's doc_std_name is often shifted the same way); the corrected name and the person identifiers
+    derived from it (PERSON_COLUMNS) are emptied.
+    The cluster name from the previous edition (old_name) is checked the same way and emptied: p05b uses it as
+    name_corrige when it is filled (then p08 copies it into name_corrected); when empty, the row is grouped
+    from its source name.
+    Manual check of 100 cases (November 2026): 88 wrong names out of 88 when both persons are inventors
+    (invt_seq_nr > 0), 48 IdRef out of 49 belonging to another inventor; with an applicant (invt_seq_nr = 0)
+    involved, the corrected name is often right: these cases are left untouched.
+    """
+    invt = pd.to_numeric(prt["invt_seq_nr"], errors="coerce").fillna(0) > 0
+    shifted = _shifted_names(prt, invt, "name_corrected")
+    old = _shifted_names(prt, invt, "old_name") if "old_name" in prt.columns else []
+    if shifted or old:
+        prt = prt.copy()
+        for col in ["name_corrected"] + [c for c in PERSON_COLUMNS if c in prt.columns]:
+            prt.loc[shifted, col] = np.nan
+        prt.loc[old, "old_name"] = np.nan
+    print(f"   {step}: {len(shifted)} corrected names and {len(old)} former cluster names (old_name) "
+          f"of another inventor of the application removed", flush=True)
+    return prt
+
+
 def use_olderinfo(prt: pd.DataFrame, fam_df: pd.DataFrame, auth: str) -> pd.DataFrame:
-    df_fr = fam_df.loc[
-        (fam_df["appln_auth"] == auth) & (fam_df["name_corrected"].notna())].reset_index(drop=True)
-
-    df_fr2 = df_fr[["docdb_family_id", "applt_seq_nr", "invt_seq_nr", "doc_std_name_id", "siren",
-                    "siret",
-                    "id_paysage", "rnsr", "grid", "sexe", "type",
-                    "idref", "oc", "ror", "name_corrected",
-                    "category_libelle",
-                    "esri"]].drop_duplicates().sort_values(
-        ["docdb_family_id", "applt_seq_nr", "invt_seq_nr"]).reset_index(
-        drop=True)
-
-    compte_fr = df_fr2[["docdb_family_id", "applt_seq_nr", "invt_seq_nr", "doc_std_name_id", "name_corrected"]].groupby(
-        ["docdb_family_id", "applt_seq_nr", "invt_seq_nr", "doc_std_name_id"]).nunique(
-        dropna=False).reset_index().rename(
-        columns={"name_corrected": "compte"})
-    compte_fru = compte_fr.loc[compte_fr["compte"] == 1]
-    df_fru = pd.merge(df_fr2, compte_fru, on=["docdb_family_id", "applt_seq_nr", "invt_seq_nr", "doc_std_name_id"],
-                      how="inner").sort_values(
-        ["docdb_family_id", "applt_seq_nr", "invt_seq_nr"]).drop_duplicates().reset_index(drop=True).drop(
-        columns="compte")
-
-    prt_fr = fam_df.loc[(fam_df["appln_auth"] != auth) & (fam_df["name_corrected"].isna())]
-
-    prt_fr2 = prt_fr.drop(
-        columns=["siren", "siret", "id_paysage", "rnsr", "grid", "sexe", "type", "idref", "oc", "ror",
-                 "name_corrected", "category_libelle", "esri"]).drop_duplicates().sort_values(
-        ["docdb_family_id", "applt_seq_nr", "invt_seq_nr"]).reset_index(drop=True)
-
-    prt_fru = pd.merge(prt_fr2, df_fru, on=["docdb_family_id", "applt_seq_nr", "invt_seq_nr", "doc_std_name_id"],
-                       how="left").drop_duplicates().sort_values(
-        ["docdb_family_id", "applt_seq_nr", "invt_seq_nr", "doc_std_name_id", "person_id"]).reset_index(drop=True)
-    prt_fruo = prt_fru.loc[prt_fru["name_corrected"].notna()]
-
-    if len(prt_fru) > len(prt_fr):
-        compte = prt_fru["key_appln_nr_person"].value_counts().reset_index()
-        prt_fruo = prt_fruo.loc[
-            prt_fruo["key_appln_nr_person"].isin(compte.loc[compte["key_appln_nr_person"] == 1, "index"])]
-
-    prt_frm = prt_fr.loc[~prt_fr["key_appln_nr_person"].isin(prt_fruo["key_appln_nr_person"])]
-
-    prt_for = fam_df.loc[
-        (~fam_df["key_appln_nr_person"].isin(df_fr["key_appln_nr_person"])) & (
-            ~fam_df["key_appln_nr_person"].isin(prt_fr["key_appln_nr_person"]))].drop_duplicates().reset_index(
-        drop=True)
-
-    prt_fr_fin = pd.concat([df_fr, prt_for, prt_fruo, prt_frm], ignore_index=True)
-
-    prt2 = prt.loc[~prt["key_appln_nr_person"].isin(prt_fr_fin["key_appln_nr_person"])]
-    prt2 = pd.concat([prt2, prt_fr_fin], ignore_index=True).drop_duplicates().reset_index(drop=True)
-
-    return prt2
+    """
+    in the families of fam_df, participants from another office without a corrected name take the corrected name and
+    the identifiers of the participant at the same position (docdb_family_id, applt_seq_nr, invt_seq_nr,
+    doc_std_name_id) in the applications of office auth, when it is unique
+    """
+    families = prt["docdb_family_id"].isin(fam_df["docdb_family_id"])
+    return propagate(prt, POSITION_KEY, ["name_corrected"] + [c for c in HISTORY_COLUMNS if c != "name_corrected"],
+                    mode="unique", donors=(prt["appln_auth"] == auth) & prt["name_corrected"].notna(),
+                    receivers=families & (prt["appln_auth"] != auth) & prt["name_corrected"].isna(),
+                    overwrite=True, block=True)
 
 
 def clean_name(crt_prt: pd.DataFrame) -> pd.DataFrame:
@@ -438,456 +456,8 @@ def clean_name(crt_prt: pd.DataFrame) -> pd.DataFrame:
         str) + crt_prt2["invt_seq_nr"].astype(str)
 
     crt_prt2["name_clean2"] = crt_prt2["name_source"].copy()
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "SOCIETE ANONYME DES EAUX MINERALES D\x92EVIAN ET EN ABREGE \x93S.A.E.M.E\x94",
-        "SOCIETE ANONYME DES EAUX MINERALES D'EVIAN ET EN ABREGE S.A.E.M.E", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"SOCIÉTÉ ANONYME DES EAUX MINÉRALES D\x92EVIAN ET EN ABRÉGÉ \x93S.A.E.M.E\x94",
-        "SOCIETE ANONYME DES EAUX MINERALES D'EVIAN ET EN ABREGE S.A.E.M.E", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "L\'AIR LIQUIDE, SOCIETE ΑΝΟΝYΜΕ POUR L\'ETUDE ET L\'EXPLOITATION DES PROCEDES GEORGES CLAUDE",
-        "L\'AIR LIQUIDE, SOCIETE ANONYME POUR L\'ETUDE ET L\'EXPLOITATION DES PROCEDES GEORGES CLAUDE", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"LAB\x90GUERE, Fr\x82d\x82ric Gilbert",
-        "LABÉGUÈRE, FRÉDÉRIC GILBERT", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"BR\x8eUNER, G\x81nter",
-        "Bräuner, Günter", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"HEGED\x9aS, Krist¢f",
-        "HEGEDÜS, Kristóf", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"MICHAUD, Jean\x81-Francois",
-        "MICHAUD, Jean-François", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"FRAN\x80ON, Alain",
-        "FRANÇON, Alain", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"FRAN�ON, ALAIN",
-        "FRANÇON, Alain", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "AUDEMAR, MA�?TE",
-        "AUDEMAR, MAÏTE", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"PEYRONEL, JEAN-FRAN�OIS",
-        "PEYRONEL, JEAN-FRANÇOIS", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"FRAN�OIS",
-        "FRANÇOIS", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"C�DRIC",
-        "CÉDRIC", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"S�BASTIEN",
-        "SÉBASTIEN", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"V�RONIQUE",
-        "VÉRONIQUE", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"JER�ME",
-        "JÉRÔME", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"BENO�T",
-        "BENOÎT", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"FR�D�RIC",
-        "FRÉDÉRIC", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"ISTV�N LING",
-        "ISTVÁN LING", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "HA�?DAR, Riad",
-        "HAÏDAR, Riad", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "SIO-HO�?, Ieng",
-        "SIO-HOÏ, Ieng", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"UNIVERSIT�",
-        "UNIVERSITÉ", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"SJ�DIN",
-        "SJÖDIN", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"WILKE, J�RGEN",
-        "WILKE, JÜRGEN", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        r"SANT�",
-        "SANTÉ", regex=True)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "WAGTMANN, Nicola�?",
-        "WAGTMANN, Nicolaï", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "A�?T-ALI MAAMRI, Najate",
-        "AÏT-ALI MAAMRI, Najate", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "LEBEUF Raphaёl",
-        "LEBEUF Raphaël", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "CSABA W¿BER",
-        "CSABA WÉBER", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "Deboeuf, S¿bastien",
-        "Deboeuf, Sébastien", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "RTE Réseau de transport d¿électricité",
-        "RTE Réseau de transport d'électricité", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "UNIVERSITÉ D¿AIX-MARSEILLE",
-        "UNIVERSITÉ D'AIX-MARSEILLE", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "MATA DUMENJÃ¿, MONTSERRAT",
-        "MATA DUMENJÓ, MONTSERRAT", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "ASSISTANCE PUBLIQUE-HÃ¿PITAUX DE PARIS",
-        "ASSISTANCE PUBLIQUE-HÔPITAUX DE PARIS", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "DA SILVA ARÃ¿DE, LUIS",
-        "DA SILVA ARÊDE, LUIS", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "NAA«L OUEDRAOGO",
-        "NAËL OUEDRAOGO", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "[NSERM",
-        "INSERM", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "L & RSQUO EN",
-        "L'ENERGIE", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "L+ENERGIE",
-        "L'ENERGIE", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "WALTER+ELIZA",
-        "WALTER AND ELIZA", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "L/OREAL",
-        "L'OREAL", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "1/1",
-        "", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "(1/4)",
-        "", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "UNIVERSITA` DEGLI STUDI DI PAVIA",
-        "UNIVERSITÀ DEGLI STUDI DI PAVIA", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "UNIVERSITÄ{umlaut over (C)}Ü{umlaut over ( )}Ë DE MONTPELLIER",
-        "UNIVERSITÉ DE MONTPELLIER", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "{hacek over (S)}ed{hacek over (e)}nka, Jaroslav",
-        "SEDENKA, Jaroslav", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "FREC|N|SYS",
-        "Frec\'N\'Sys", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "BENOIT.LANGLA|",
-        "BENOIT LINGLIN", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "|’alimentation",
-        "l’alimentation", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "FERN ¨ ¢ NDEZ GARC ¨ AA, YANICK",
-        "FERNANDEZ GARCIA JANIK", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "DJÃ©LÃ¢L",
-        "DJELAL", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "Mikl¢s",
-        "Miklós", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "FERN ¨ ¢ NDEZ, JOS ¨",
-        "FERNANDEZ JAVIER", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "BILLUEZ, ISTV ¨ ¢ N",
-        "BIRLOUEZ, Inès", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "S ¨ ¢ NCHEZ GOMEZ, MIREA",
-        "SANCHEZ GOMEZ, Mireya", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "UNIVERSIT ¨ ¤ DEGLI STUDI DI SINGH MARK",
-        "SIGMA Clermont", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "BÄLTER, HÃ¥kan",
-        "BÄLTER, HÅKAN", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "SNORRE K HERNA¦SS",
-        "Hernæss, Snorre K", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "Soci§té",
-        "Société", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "ChÃªne",
-        "Chêne", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "Benoí®t",
-        "Benoît", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "(INSERM°",
-        "(INSERM)", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "(PARIS 6°",
-        "(PARIS 6)", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "FRANA§OIS",
-        "FRANÇOIS", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "Franí§ois",
-        "François", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "[.\'EXPLOITATION",
-        "L\'EXPLOITATION", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "SJ\\DIN",
-        "SJÖDIN", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "STE]PHANE",
-        "STÉPHANE", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "\'S.A.E.M_E\'",
-        "S.A.E.M.E", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "TECHNIGAZ_",
-        "TECHNIGAZ", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "(GRENOBLE₂SAS",
-        "(GRENOBLE 2) SAS", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "MYD″L″",
-        "MYD'L", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "MYD“L”",
-        "MYD'L", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "i′",
-        "ì", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "e′",
-        "é", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "a′",
-        "à", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "A′",
-        "À", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "Liebherr•Mining Equipment Colmar SAS",
-        "Liebherr-Mining Equipment Colmar SAS", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "COMMISSARIAT Â L\'ÉNERGIE ATOMIQUE ET AUX ÉNERGIES ALTERNATIVES (“CEA”)",
-        "COMMISSARIAT À L\'ÉNERGIE ATOMIQUE ET AUX ÉNERGIES ALTERNATIVES", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "SOCIETE ANONYME DES EAUX MINERALES D\'EVIAN et en abrégé“S.A.E.M.E.”",
-        "SOCIETE ANONYME DES EAUX MINERALES D\'EVIAN et en abrégé S.A.E.M.E.", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "O̸",
-        "O̸", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "C̨",
-        "Ç", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "LABORATOIRE FRANÇ-̧AIS DU FRACTIONNEMENT ET DES BIOTECHNOLOGIES",
-        "LABORATOIRE FRANÇAIS DU FRACTIONNEMENT ET DES BIOTECHNOLOGIES", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "Oglaza, Jean-Franḉois",
-        "Oglaza, Jean-François", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "NÃ¼TZEL GERT",
-        "NÜTZEL GERT", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "A¸",
-        "O̸", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "AUDIGIE, JEAN·CHARLES",
-        "AUDIGIE, JEAN-CHARLES", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "é´",
-        "é", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "UNIVERSIT? D’AIX-MARSEILLE",
-        "Université d\'Aix-Marseille", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "BUREAU D’?TUDES BIOLOGIQUES SCIENTIFIQUES ET M?DICALES",
-        "Bureau d\'études biologiques scientifiques et médicales", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "L’INSTITUT DE RECHERCHE EN SYSTEMES ELECTRONIQUES EMBARQUES",
-        "Institut de recherche en systèmes électroniques embarqués", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(
-        "COMMISSARIAT A L’ENERGIE ATOMIQUE ET AUX ENERGIES ALTERNATIVES",
-        "Commissariat à l’énergie atomique et aux énergies alternatives", regex=False)
-
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x92", "'", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x96", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x94", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x82", "é", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x8a", "è", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x8b", "ï", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x9a", "Ü", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x81", "ü", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x89", "ë", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("β", "ß", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x8c", "ï", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x87", "ç", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x93", "ô", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"Ã", "É", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"Ã\x80", "À", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x95", "ò", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x90", "É", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\x99", "Ö", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\xa0", "á", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\u200b", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("公司", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ãº", "Ú", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã¨", "É", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã¼", "Ü", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã«", "Ë", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("A«", "Ë", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã©", "É", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("A©", "É", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã´", "Ô", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã®", "î", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã¿", "Ó", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("L¿", "L'", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("¿", "-", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("ï¿½", "É", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(" ¨ 1 ", "Ü", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("#34", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(" (25%)", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("\\n", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("=", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("´", "'", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("′", "'", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("́", "'", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("`", "'", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"•\s?", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\.?\*{1,}", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"^:\s{0,}", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\s{0,}:\s{0,}$", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"^;\s{0,}", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\s{0,};\s{0,}$", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"^03;", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\s{0,}\[$", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\[FR\]|\(FR\)", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("_", "-", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("‐", "-", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("–", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("—", " ", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("‘", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("’", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("“", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("”", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{grave over ( )}", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{dot over (o)}", "ó", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{hacek over (o)}", "ô", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{hacek over (s)}", "s", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{hacek over (a)}", "ă", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{dot over (O)}", "Ô", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{dot over (A)}", "À", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{hacek over (e)}", "ë", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("{hacek over (i)}", "î", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("ti{acute over (f)}", "íf", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("ë{umlaut over ( )}", "é", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("M{circumflex over (D)}DICALE", "MÉDICALE",
-                                                                  regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("TÃ\x9cRKE, Thomas", "TÜRKE, Thomas",
-                                                                  regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("|", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(" ¨ ¢ ", "A", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("¤", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã§", "Ç", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"§$", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\xad", "", regex=True)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ã³", "Ó", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Å", "À", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace("Ϊ", "Ï", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(" −", "", regex=False)
-    crt_prt2["name_clean2"] = crt_prt2["name_clean2"].str.replace(r"\s?\}$", "", regex=True)
+    # encoding repairs and spelling corrections: ordered table participants/data/replacements.csv
+    crt_prt2["name_clean2"] = names.apply_replacements(crt_prt2["name_clean2"])
     crt_prt2.loc[crt_prt2["name_clean2"] != "B<>COM", "name_clean2"] = crt_prt2.loc[
         crt_prt2["name_clean2"] != "B<>COM", "name_clean2"].str.replace(r"<+", "",
                                                                         regex=True)
@@ -1120,25 +690,14 @@ def initialization_participants(pat: pd.DataFrame, t207: pd.DataFrame, t206: pd.
 
     # remove records where name is missing
     prt = prt.dropna(subset=["name_source"])
+    # corrected names inherited from the previous edition copied from another inventor of the application
+    prt = remove_shifted_names(prt, "history")
 
-    auth_fam = {}
-    for r in prt.itertuples():
-        fam = r.docdb_family_id
-        auth = r.appln_auth
-        if fam not in auth_fam:
-            auth_fam[fam] = []
-
-        if auth not in auth_fam[fam]:
-            auth_fam[fam].append(auth)
-
-    fr = []
-    ep = []
-    for fam in auth_fam:
-        if len(auth_fam[fam]) > 1:
-            if "FR" in auth_fam[fam]:
-                fr.append(fam)
-            elif "EP" in auth_fam[fam]:
-                ep.append(fam)
+    # families with several offices: transfer from FR applications, otherwise EP
+    offices = prt.groupby("docdb_family_id")["appln_auth"].agg(set)
+    several = offices[offices.apply(len) > 1]
+    fr = list(several[several.apply(lambda s: "FR" in s)].index)
+    ep = list(several[several.apply(lambda s: "FR" not in s and "EP" in s)].index)
 
     fam_fr = prt.loc[prt["docdb_family_id"].isin(fr)]
 
@@ -1147,38 +706,15 @@ def initialization_participants(pat: pd.DataFrame, t207: pd.DataFrame, t206: pd.
     prt_fr = use_olderinfo(prt, fam_fr, "FR")
 
     prt_ep = use_olderinfo(prt_fr, fam_ep, "EP")
+    # transfer by rank: the inventor order sometimes differs from one office to another
+    prt_ep = remove_shifted_names(prt_ep, "FR / EP transfer")
 
     return prt_ep
 
 
 def add_info(prt: pd.DataFrame, var: str) -> pd.DataFrame:
-    prt_var = prt.loc[prt[var].notna()]
-    prt_varna = prt.loc[prt[var].isna()]
-    prt_varna = prt_varna.drop(columns=var)
-
-    prt_compte = prt_var[["doc_std_name", "doc_std_name_id", "name_source", var]].drop_duplicates() \
-        .groupby(["doc_std_name", "doc_std_name_id", "name_source"]).nunique(dropna=False).reset_index().rename(
-        columns={var: "count"})
-
-    prt_compte = prt_compte[prt_compte["count"] == 1]
-    prt_compte = pd.merge(prt_var[["doc_std_name", "doc_std_name_id", "name_source", var]], prt_compte,
-                          on=["doc_std_name", "doc_std_name_id", "name_source"],
-                          how="inner").drop_duplicates().drop(columns="count")
-
-    prt_compte["id"] = prt_compte["doc_std_name"] + prt_compte["doc_std_name_id"].astype(str) + prt_compte[
-        "name_source"]
-
-    prt_compte = prt_compte.loc[prt_compte[var].notna()]
-
-    prt_varna = pd.merge(prt_varna, prt_compte, on=["doc_std_name", "doc_std_name_id", "name_source", "id"],
-                         how="left")
-    prt_varnna = prt_varna.loc[prt_varna[var].notna()]
-    prt_varna2 = prt_varna.loc[
-        prt_varna[var].isna()].drop_duplicates().reset_index(drop=True)
-
-    prt = pd.concat([prt_var, prt_varnna, prt_varna2], ignore_index=True)
-
-    return prt
+    """empty var filled with the only known value for the same (doc_std_name, doc_std_name_id, name_source)"""
+    return propagate(prt, ["doc_std_name", "doc_std_name_id", "name_source"], [var], mode="unique")
 
 
 def xgb_learning(prt_record: pd.DataFrame) -> pd.DataFrame:
@@ -1246,51 +782,12 @@ def xgb_learning(prt_record: pd.DataFrame) -> pd.DataFrame:
 
 
 def get_ncor(prt: pd.DataFrame) -> pd.DataFrame:
-    deposant = prt.loc[prt["name_corrected"].isna()]
-    deposant = deposant.drop(columns="name_corrected")
-
-    liste_deposant = list(prt.loc[prt["name_corrected"].isna(), "docdb_family_id"])
-
-    deposant2 = prt.loc[(prt["docdb_family_id"].isin(liste_deposant)) & (prt["applt_seq_nr"] > 0)]
-
-    depaffilition_dict = {}
-    for row in deposant2.itertuples():
-        family_id = row.docdb_family_id
-        seq = row.applt_seq_nr
-        source = row.name_source
-        corrected = row.name_corrected
-
-        if family_id not in depaffilition_dict:
-            depaffilition_dict[family_id] = {}
-        if seq not in depaffilition_dict[family_id]:
-            depaffilition_dict[family_id][seq] = {"source": [], "corrected": []}
-
-        if corrected is not np.nan:
-            if corrected not in depaffilition_dict[family_id][seq]["corrected"]:
-                depaffilition_dict[family_id][seq]["corrected"].append(corrected)
-            if source not in depaffilition_dict[family_id][seq]["source"]:
-                depaffilition_dict[family_id][seq]["source"].append(source)
-
-    lname = {"docdb_family_id": [], "applt_seq_nr": [], "name_corrected": [], "name_source": []}
-    for family_id in depaffilition_dict:
-        for seq in depaffilition_dict[family_id]:
-            lcor = len(depaffilition_dict[family_id][seq]["corrected"])
-            if lcor == 1:
-                cor = depaffilition_dict[family_id][seq]["corrected"][0]
-                for nom in depaffilition_dict[family_id][seq]["source"]:
-                    lname["docdb_family_id"].append(family_id)
-                    lname["applt_seq_nr"].append(seq)
-                    lname["name_corrected"].append(cor)
-                    lname["name_source"].append(nom)
-
-    df_dep = pd.DataFrame(data=lname)
-
-    deposant3 = pd.merge(deposant, df_dep, on=["docdb_family_id", "applt_seq_nr", "name_source"], how="left")
-
-    prt2 = prt.loc[~prt["key_appln_nr_person"].isin(deposant3["key_appln_nr_person"])]
-    prt2 = pd.concat([prt2, deposant3], ignore_index=True)
-
-    return prt2
+    """
+    applicants without a corrected name: corrected name of the same applicant rank in the family if it is unique,
+    for a source name already seen at that rank
+    """
+    return propagate(prt, ["docdb_family_id", "applt_seq_nr", "name_source"], ["name_corrected"],
+                    mode="unique", donors=prt["applt_seq_nr"] > 0, unique_key=["docdb_family_id", "applt_seq_nr"])
 
 
 def isascii(prt_ds: pd.DataFrame) -> pd.DataFrame:
@@ -1327,14 +824,19 @@ def start_part():
 
     patents = pd.read_csv("patent.csv", sep="|", dtype=types.patent_types)
     print("1 : chargement patents", flush=True)
-    swift.download_object('patstat', 'part_init_p05.csv', 'part_init_p05.csv')
-    old_part = pd.read_csv("part_init_p05.csv",
+    old_part = pd.read_csv("part_init_backup.csv",
                            sep='|',
                            dtype=types.part_init_types,
                            encoding="utf-8",
                            engine="python")
-    old_part = old_part.drop_duplicates()
-    old_part.to_csv("part_init_backup.csv", sep="|", index=False)
+    # swift.download_object('patstat', 'part_init_p05.csv', 'part_init_p05.csv')
+    # old_part = pd.read_csv("part_init_p05.csv",
+    #                        sep='|',
+    #                        dtype=types.part_init_types,
+    #                        encoding="utf-8",
+    #                        engine="python")
+    # old_part = old_part.drop_duplicates()
+    # old_part.to_csv("part_init_backup.csv", sep="|", index=False)
     print("2 : chargement part_init", flush=True)
 
     old_part["key_appln_nr_person"] = old_part["key_appln_nr"] + "_" + old_part[
@@ -1359,6 +861,7 @@ def start_part():
         part_var = add_info(part_var, variable)
 
     part_var2 = get_ncor(part_var)
+    part_var2 = remove_shifted_names(part_var2, "transfers by name")
 
     if "id" in list(part_var2.columns):
         part_var2 = part_var2.drop(columns="id")

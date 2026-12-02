@@ -13,7 +13,7 @@ import requests
 from retry import retry
 
 from patstat import dtypes_patstat_declaration as types
-from scientific_text_cleaner import clean_text
+from scientific_text_cleaner import clean_column
 from utils import swift
 
 DATA_PATH = os.getenv('MOUNTED_VOLUME_TEST')
@@ -338,12 +338,15 @@ def get_info_publi():
     for col in col_url:
         oa2.loc[oa2[col].notna(), col] = oa2.loc[oa2[col].notna(), col].apply(unquote)
 
-    columns = ["doi_clean", "display_name", "display_name_title", "language", "type", "volume", "issue",
-               "raw_source_name",
-               "issn_l", "host_organization_name", "display_name_ins", "country_code_ins", "type_ins", "idref_ins"]
-
-    for col in columns:
-        oa2.loc[oa2[col].notna(), col] = oa2.loc[oa2[col].notna(), col].apply(clean_text)
+    # cleaning profile per column; each distinct value is cleaned only once
+    profiles = {"display_name_title": "title", "display_name": "name", "raw_source_name": "name",
+                "host_organization_name": "name", "display_name_ins": "name"}
+    identifier_columns = ["doi_clean", "language", "type", "volume", "issue", "issn_l", "country_code_ins",
+                          "type_ins", "idref_ins"]
+    for col, profile in profiles.items():
+        oa2[col] = clean_column(oa2[col], profile, keys=oa2["doi_clean"])
+    for col in identifier_columns:
+        oa2[col] = clean_column(oa2[col], "identifier")
 
     oa_orcid = oa2.loc[oa2["orcid"].notna()]
     oa_orcid2 = list(oa_orcid["orcid"].unique())

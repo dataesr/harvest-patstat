@@ -3,20 +3,15 @@
 
 
 """
-
-Autre fonction 'get_score_initials' utilisée auparavant
-
+Miscellaneous tools: saving objects (pickle) and processing addresses for geolocation (p09).
+Name-cleaning functions are in patstat.participants.names.
 """
 
 import json
 import pickle
 import re
-import time
-import os
 
 import pandas as pd
-import requests
-from fuzzywuzzy import fuzz
 
 from patstat import text_functions as tf
 
@@ -49,94 +44,6 @@ def load_object(path):
     with open(path, 'rb') as path_to_load:
         tmp = pickle.load(path_to_load)
     return tmp
-
-
-def get_score_initials(name1, name2):
-    setwords1 = name1.split(' ')
-    setwords2 = name2.split(' ')
-    identik1 = []
-    identik2 = []
-    nb_matchs = 0
-    new_word1 = setwords1.copy()
-    new_word2 = setwords2.copy()
-    for word in setwords2:
-        for mot in setwords1:
-            if fuzz.ratio(word, mot) > 95:
-                identik1.append(mot)
-                identik2.append(word)
-                new_word1.remove(mot)
-                new_word2.remove(word)
-                nb_matchs += 1
-    if new_word1 != '':
-        linit1 = [init[0] for init in new_word1]
-    else:
-        linit1 = ''
-    if new_word2 != '':
-        linit2 = [init[0] for init in new_word2]
-    else:
-        linit2 = ''
-    print(linit1)
-    print(linit2)
-
-    score = 0
-
-    if nb_matchs == 1:
-        if len(identik1[0]) > 3:
-            if set(linit1) == set(linit2):
-                score = 95
-    elif nb_matchs > 1:
-        if set(linit1) == set(linit2):
-            score = 95
-    else:
-        score = 0
-    return score
-
-
-#"""   fonction pour récupérer le label des entreprises (que celles qui sont dans scanR) avec le SIREN
-#"""
-#
-#
-#def get_label_organization_siren(siren):
-#    headers = {'Authorization': f"Basic {os.getenv('DATAESR')}"}
-#    url_address_request = 'http://185.161.45.213/organizations/organizations/'
-#    r = requests.get(url_address_request + str(siren), headers=headers)
-#    if r.status_code != 200:
-#        print("Error in getting label of {}".format(siren))
-#        return None
-#    elif json.loads(r.text.replace("'", ''))['names'][0]:
-#        premier_nom = json.loads(r.text.replace("'", ''))['names'][0]
-#        nom_fr = tf.put_title_format(premier_nom['name_fr'])
-#        return nom_fr
-
-
-#"""    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!   FONCTIONS GEOLOCALISATION
-#
-#"""
-#
-#
-#def get_geocod_from_address(adresse):
-#    headers = {'Authorization': f"Basic {os.getenv('DATAESR')}"}
-#    url_address_request = 'http://185.161.45.213/geocoder/address/'
-#    r = requests.get(url_address_request + adresse, headers=headers)
-#    if r.status_code != 200:
-#        print("Error in getting adresse {}".format(adresse))
-#        return None
-#    return r.text
-#
-#
-#def get_list_geocod_adresses(list_of_adresses):
-#    liste_adresses_completed = []
-#    count = 0
-#    start_time = time.time()
-#    for adresse in list_of_adresses:
-#        count += 1
-#        liste_adresses_completed.append(get_geocod_from_address(adresse))
-#        if count % 200 == 0:
-#            print("Nombre de requêtes d'adresse effectuées : " + str(count) + " --  ")
-#            print("--- %s seconds ---" % (time.time() - start_time))
-#        if count % 3000 == 0:
-#            save_object(liste_adresses_completed, 'liste_adresses_completed.p')
-#    return liste_adresses_completed
 
 
 def transform_address(address):
@@ -191,10 +98,7 @@ def get_df_from_list_adresses(list_adresses):
     return geocod_address
 
 
-def extract_coordinates(coordinates_from_api):
-    if coordinates_from_api:
-        if coordinates_from_api['type'] == 'Point':
-            coord = tuple(coordinates_from_api['coordinates'])
-            return coord
-    else:
-        return None
+def get_list_geocod_adresses(list_of_adresses):
+    """former dataESR geocoder (API withdrawn): replace it before running p09_geoloc again"""
+    raise NotImplementedError("the dataESR geocoder is no longer available: plug in another geocoder "
+                              "(for example api-adresse.data.gouv.fr) before running p09_geoloc")

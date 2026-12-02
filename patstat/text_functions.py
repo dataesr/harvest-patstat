@@ -27,8 +27,6 @@ def remove_multiple_spaces(string):
 
 
 # remove end spaces
-def remove_end_spaces(string):
-    return "".join(string.rstrip())
 
 
 # remove first and end spaces
@@ -59,15 +57,6 @@ def put_title_format(chaine):
         print(f"problème avec la chaine {chaine}.")
         titre = ""
     return titre
-
-
-def put_lower_format(chaine):
-    try:
-        lower_str = chaine.lower()
-    except ValueError:
-        print(f"problème avec la chaine {chaine}.")
-        lower_str = ""
-    return lower_str
 
 
 def get_clean_name(string, list_pattern_to_remove=None):
@@ -159,7 +148,7 @@ def remove_identic_words(string1, string2, len_min_of_word=1):
                 try:
                     new_setwords1_with_ini.remove(mot)
                     new_setwords2_with_ini.remove(word)
-                except ValueError:
+                except (KeyError, ValueError):
                     print('erreur : noms : ' + string1 + ' et nom ' + string2)
 
     return (' '.join(new_setwords1_with_ini), ' '.join(new_setwords2_with_ini)), test_mot_identique
