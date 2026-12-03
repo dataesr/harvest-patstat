@@ -71,11 +71,11 @@ def ed_number(url_17: str):
     Get edition number and dictionary with info on the files
     """
     ed = get_url(url_17, False).json()
-    edit = ed.get("deliveries")[0].get("deliveryId")
-    list_keys = list(ed.get("deliveries")[0].keys())
+    edit = ed.get("deliveries")[1].get("deliveryId")
+    list_keys = list(ed.get("deliveries")[1].keys())
     res = [re.match(r"^(?!delivery).+", l) for l in list_keys]
     tag_fi = [m.group(0) for m in res if m][0]
-    fils = ed.get("deliveries")[0].get(tag_fi)
+    fils = ed.get("deliveries")[1].get(tag_fi)
 
     return edit, fils
 
