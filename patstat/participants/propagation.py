@@ -124,9 +124,14 @@ def _idref_by_siren(dpm: pd.DataFrame, donors: pd.Series) -> tuple:
 
 def propagate_family(df: pd.DataFrame) -> tuple:
     """identifiers and attributes shared within the cluster"""
-    df["ids_added"] = ""
-    df["ids_refused"] = ""
+    for col in ["ids_added", "ids_refused"]:
+        if col not in df.columns:
+            df[col] = ""
     return _fill(df, "cluster_id", ID_COLS + ATTR_COLS, "family", donors=df["consistent"])
+
+
+# minimum length (normalized name) of a Paysage other name used to assign an id_paysage
+OTHER_NAME_LENGTH = 6
 
 
 def propagate_global(df: pd.DataFrame, paysage: pd.DataFrame = None, successions: pd.DataFrame = None,
@@ -135,7 +140,8 @@ def propagate_global(df: pd.DataFrame, paysage: pd.DataFrame = None, successions
     legal entities only (homonyms make the approach too risky for natural persons):
     - normalized harmonized name -> identifiers, when this name is associated with a single value in the whole base;
     - siren -> id_paysage, ror, grid; siren -> idref with the safeguards of _idref_by_siren;
-    - Paysage dump: siren -> id_paysage, then exact normalized name -> id_paysage and its identifiers.
+    - Paysage dump: siren -> id_paysage, then exact normalized name -> id_paysage and its identifiers (main names;
+      other names only in the country of the structure).
     """
     pm = df["type"] == "pm"
     dpm = df.loc[pm].copy()
@@ -183,12 +189,27 @@ def propagate_global(df: pd.DataFrame, paysage: pd.DataFrame = None, successions
         dpm.loc[to_fill, "id_paysage"] = dpm.loc[to_fill, "siren"].map(by_siren)
         dpm.loc[to_fill, "ids_added"] += "id_paysage:paysage_siren|"
 
-        by_name = paysage.loc[paysage["key"].str.len() > 3, ["key", "id_paysage"]].drop_duplicates()
+        main = paysage.loc[~paysage["other_name"]] if "other_name" in paysage.columns else paysage
+        by_name = main.loc[main["key"].str.len() > 3, ["key", "id_paysage"]].drop_duplicates()
         by_name = by_name.loc[~by_name["key"].duplicated(keep=False)].set_index("key")["id_paysage"]
         to_fill = (dpm["id_paysage"].isna() & ~_manual(dpm, "id_paysage") & dpm["siren"].isna() &
                    dpm["global_key"].isin(by_name.index))
         dpm.loc[to_fill, "id_paysage"] = dpm.loc[to_fill, "global_key"].map(by_name)
         dpm.loc[to_fill, "ids_added"] += "id_paysage:paysage_nom|"
+
+        # Paysage other names (former names, short name, brand): only in the country of the structure ("Pfizer" is
+        # another name of "Pfizer (United Kingdom)"), names of at least OTHER_NAME_LENGTH characters, absent from the
+        # main names and specific to a single structure
+        if "other_name" in paysage.columns:
+            others = paysage.loc[paysage["other_name"] & (paysage["key"].str.len() >= OTHER_NAME_LENGTH) &
+                                 ~paysage["key"].isin(main["key"]) & paysage["country"].notna(),
+                                 ["key", "id_paysage", "country"]].drop_duplicates()
+            others = others.loc[~others["key"].duplicated(keep=False)].set_index("key")
+            to_fill = (dpm["id_paysage"].isna() & ~_manual(dpm, "id_paysage") & dpm["siren"].isna() &
+                       dpm["global_key"].isin(others.index))
+            to_fill &= dpm["global_key"].map(others["country"]) == dpm["country_corrected"]
+            dpm.loc[to_fill, "id_paysage"] = dpm.loc[to_fill, "global_key"].map(others["id_paysage"])
+            dpm.loc[to_fill, "ids_added"] += "id_paysage:paysage_other_name|"
 
         # identifiers of the Paysage structure for the rows that have just received one
         records = paysage.drop_duplicates("id_paysage").set_index("id_paysage")

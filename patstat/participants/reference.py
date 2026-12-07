@@ -10,6 +10,7 @@ from rapidfuzz import fuzz
 from patstat.participants.corrections import _manual
 from patstat.participants.formatting import RE_PARENTHESIS, RE_ACRONYM_SUFFIX, _capitalize, _uniform_case, _word_class, _accent_count, _transfer_accents, format_pm, format_pp
 from patstat.participants.names import _base, is_non_latin, normalize_pm
+from patstat.participants.suffixes import cut
 
 
 def _word_frequencies(keys: pd.Series) -> dict:
@@ -70,7 +71,7 @@ def _renaming(group: pd.DataFrame) -> str:
     return max(valid, key=valid.get)[0]
 
 
-def reference_name(df: pd.DataFrame) -> pd.DataFrame:
+def reference_name(df: pd.DataFrame, cuts: dict = None) -> pd.DataFrame:
     """
     reference name of each cluster, built from the source names (name_corrected contains
     inversions between inventors and impoverished spellings):
@@ -78,6 +79,7 @@ def reference_name(df: pd.DataFrame) -> pd.DataFrame:
     - accents, hyphens and apostrophes taken from the other spellings; titles and single initials removed;
     - pm: new name when the corrected name indicates a change of name;
     - otherwise, most frequent corrected name.
+    cuts: name -> whether to remove the "- ACRONYM" suffix (suffixes.cut_decisions)
     """
     d = df[["cluster_id", "type", "name_source", "name_corrected", "siren", "translit", "consistent",
             "multiple"]].copy()
@@ -102,8 +104,14 @@ def reference_name(df: pd.DataFrame) -> pd.DataFrame:
     d.loc[pp_ok, "comma"] = [f[2] for f in forms]
     # pm: the corrected names have been checked (siren, Paysage); the source names contain noise
     # ("MONSIEUR ... AGISSANT AU NOM DE LA SOCIETE BIOKORTEX") and are used to confirm and to take the accents from
+    # "- ACRONYM" suffix removed according to the decisions computed on Sirene and Paysage (suffixes.cut_decisions);
+    # without a decision, only when the suffix is an acronym of the start of the name ("F-REG", "BIO-RAD" stay whole)
     def clean_pm(name):
-        return RE_ACRONYM_SUFFIX.sub("", RE_PARENTHESIS.sub("", name)).strip() or name.strip()
+        without_parentheses = RE_PARENTHESIS.sub("", name).strip()
+        do_cut = cuts[name] if cuts and name in cuts else cut(name, set())
+        if do_cut:
+            return RE_ACRONYM_SUFFIX.sub("", without_parentheses).strip() or name.strip()
+        return without_parentheses or name.strip()
 
     pm_ok = ~is_pp & d["name_corrected"].notna() & ~d["multiple"]
     d.loc[pm_ok, "spelling"] = d.loc[pm_ok, "name_corrected"].apply(clean_pm)

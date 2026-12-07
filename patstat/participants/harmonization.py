@@ -60,7 +60,8 @@ Name at the date (legal entities with a siren): Sirene name valid at the referen
 matches, otherwise spelling of the words in the harmonized names ("KNDS FRANCE" -> "KNDS France").
 
 Apart from manual corrections, name_corrected and the original identifiers are kept;
-the added columns are cluster_id, merge_method, name_harmonized, ids_added, ids_refused (idref not
+the added columns are cluster_id, merge_method, name_harmonized, ids_added, ids_refused (siren:name=...,
+id_paysage:name=... original identifier incompatible with the applicant's name, see id_check; idref not
 carried over by the siren: idref:siren_chain=... idref itself added by p08c, idref:siren_name=... name without a
 distinctive word in common with the rows that carry this idref), name_to_check,
 inconsistent_correction, manual_correction, id_paysage_before_succession, id_paysage_parent and
@@ -73,14 +74,17 @@ import pandas as pd
 
 from patstat.participants.columns import P08_COLUMNS
 from patstat.participants.attributes import complete_attributes, harmonize_entities, harmonize_ror_grid
+from patstat.participants.id_check import check_identifiers, load_paysage_names, references
 from patstat.participants.corrections import CORRECTIONS_SHEET, apply_corrections, load_corrections  # noqa: F401
 from patstat.participants.exclusions import exclude_offices
 from patstat.participants.names import normalize_pm, normalize_pp
-from patstat.participants.paysage import load_paysage, load_affiliations, load_successions, date_successions, attach
+from patstat.participants.paysage import load_paysage, load_affiliations, load_successions, date_successions, attach, \
+    foreign_usual_names, name_foreign_structures
 from patstat.participants.propagation import propagate_family, propagate_global
 from patstat.participants.reference import reference_name
 from patstat.participants.clustering import prepare, cluster
 from patstat.participants.sirene import load_denominations, denomination_at_date, standardize_names
+from patstat.participants.suffixes import cut_decisions
 
 
 DATA_PATH = os.getenv("MOUNTED_VOLUME_TEST", "")
@@ -150,7 +154,17 @@ def harmonize(part: pd.DataFrame, paysage_path: str = None, corrections_path=Non
     df = cluster(df)
     print(f"   {df['cluster_id'].nunique()} harmonized participants", flush=True)
     print(f"3: choice of the reference name ({time.time() - start:.0f} s)", flush=True)
-    df = reference_name(df)
+    paysage_names, paysage_sirens = ({}, {})
+    if paysage_path and os.path.exists(paysage_path):
+        paysage_names, paysage_sirens = load_paysage_names(paysage_path)
+    sirene_ok = bool(sirene_path and os.path.exists(sirene_path))
+    is_pm = df["type"] == "pm"
+    cuts = cut_decisions(pd.unique(pd.concat([df.loc[is_pm, "name_corrected"],
+                                              df.loc[is_pm, "name_source"]]).dropna()),
+                         sirene_path if sirene_ok else None, paysage_names)
+    print(f"   \"- ACRONYM\" suffixes: {sum(cuts.values())} names cut, "
+          f"{len(cuts) - sum(cuts.values())} kept whole (Sirene, Paysage)", flush=True)
+    df = reference_name(df, cuts)
     # rows whose corrected name differs from the name selected for their cluster (other than a mere spelling variant)
     # (comparison without accents, case, punctuation or legal forms)
     is_pp = df["type"] == "pp"
@@ -162,6 +176,16 @@ def harmonize(part: pd.DataFrame, paysage_path: str = None, corrections_path=Non
     df["inconsistent_correction"] = ~df["consistent"] & ~df["multiple"]
     print(f"   {df['name_to_check'].sum()} names to check, {df['inconsistent_correction'].sum()} inconsistent "
           f"corrections", flush=True)
+    print(f"3b: check of the original siren and id_paysage (Paysage and Sirene names) ({time.time() - start:.0f} s)",
+          flush=True)
+    hist, sirens_read = None, set()
+    if sirene_ok:
+        sirens_read = set(df.loc[df["type"] == "pm", "siren"].dropna()) | set(paysage_sirens.values())
+        hist = load_denominations(sirene_path, sirens_read)
+    if paysage_names or hist is not None:
+        df = check_identifiers(df, *references(paysage_names, paysage_sirens, hist))
+    else:
+        print("   neither Paysage dump nor Sirene history: check skipped", flush=True)
     print(f"4: propagation of the identifiers within families ({time.time() - start:.0f} s)", flush=True)
     df, family_conflicts = propagate_family(df)
     print(f"   {(df['ids_added'] != '').sum()} rows filled, {family_conflicts['key'].nunique()} clusters in "
@@ -186,11 +210,15 @@ def harmonize(part: pd.DataFrame, paysage_path: str = None, corrections_path=Non
     df = complete_attributes(df, paysage)
     df = harmonize_ror_grid(df, paysage)
     df, manual_gaps = harmonize_entities(df)
+    if paysage is not None:
+        df = name_foreign_structures(df, foreign_usual_names(paysage_path))
     print(f"6: formatting of the legal-entity names ({time.time() - start:.0f} s)", flush=True)
     df = standardize_names(df)
     if sirene_path and os.path.exists(sirene_path):
         print(f"7: Sirene name at the reference date of the family ({time.time() - start:.0f} s)", flush=True)
-        hist = load_denominations(sirene_path, set(df.loc[df["type"] == "pm", "siren"].dropna()))
+        missing = set(df.loc[df["type"] == "pm", "siren"].dropna()) - sirens_read
+        if hist is None or missing:
+            hist = pd.concat([hist, load_denominations(sirene_path, missing)], ignore_index=True)
         df = denomination_at_date(df, hist)
         print(f"   {df['denomination_at_date'].notna().sum()} rows; {hist['siren'].nunique()} siren in Sirene",
               flush=True)

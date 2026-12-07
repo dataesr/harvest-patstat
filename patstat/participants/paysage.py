@@ -1,17 +1,27 @@
 """
 Paysage dump: records, structures without legal personality, successions of records.
 """
+import csv
 import json
+import os
+import re
 from collections import defaultdict
 
 import numpy as np
 import pandas as pd
 
-from patstat.participants.names import normalize_pm
+from patstat.participants.names import DATA_DIR, normalize_pm
+
+with open(os.path.join(DATA_DIR, "country_iso.csv"), encoding="utf-8") as _f:
+    ISO3_TO_ISO2 = {r["iso3"]: r["iso2"] for r in csv.DictReader(l for l in _f if not l.startswith("#"))}
 
 
 def load_paysage(path: str) -> pd.DataFrame:
-    """names and active identifiers of the Paysage structures (API dump, one JSON structure per line)"""
+    """
+    names and active identifiers of the Paysage structures (API dump, one JSON structure per line);
+    other_name: False for the main names (usual, official, English, displayed), True for the other names, the short
+    name and the brand (often former names: "Areva NP" for Framatome); country: ISO alpha-2 code of the structure
+    """
     rows = []
     with open(path, "r") as f:
         for line in f:
@@ -25,18 +35,66 @@ def load_paysage(path: str) -> pd.DataFrame:
             current_name = struct.get("currentName") or {}
             names = {current_name.get("usualName"), current_name.get("officialName"), current_name.get("nameEn"),
                      struct.get("displayName")}
+            others = set(current_name.get("otherNames") or []) | {current_name.get("shortName"),
+                                                                 current_name.get("brandName")}
 
             def unique(values, prefix=""):
                 return prefix + next(iter(values)) if len(values) == 1 else np.nan
 
-            for name in names:
-                if isinstance(name, str) and name:
-                    rows.append({"id_paysage": struct.get("id"), "paysage_name": name, "key": normalize_pm(name),
-                                 "category": (struct.get("category") or {}).get("usualNameFr"),
-                                 "siren": unique(sirens), "ror": unique(ids.get("ror", set())),
-                                 "grid": unique(ids.get("grid", set())),
-                                 "idref": unique(ids.get("idref", set()), "idref")})
-    return pd.DataFrame(rows).drop_duplicates()
+            common = {"id_paysage": struct.get("id"), "category": (struct.get("category") or {}).get("usualNameFr"),
+                      "siren": unique(sirens), "ror": unique(ids.get("ror", set())),
+                      "grid": unique(ids.get("grid", set())), "idref": unique(ids.get("idref", set()), "idref"),
+                      "country": ISO3_TO_ISO2.get((struct.get("currentLocalisation") or {}).get("iso3"))}
+            # main names first: drop_duplicates("id_paysage") keeps a main-name row
+            for name, other in [(n, False) for n in names] + [(n, True) for n in others - names]:
+                if isinstance(name, str) and name.strip():
+                    rows.append({**common, "paysage_name": name, "key": normalize_pm(name), "other_name": other})
+    columns = ["id_paysage", "paysage_name", "key", "category", "siren", "ror", "grid", "idref", "country",
+               "other_name"]
+    return pd.DataFrame(rows, columns=columns).drop_duplicates(["id_paysage", "paysage_name", "key", "other_name"])
+
+
+# final parenthesis of the names imported from ROR: "Pfizer (United Kingdom)"; not "(DLR)" nor "(system)"
+RE_FINAL_COUNTRY = re.compile(r"\s*\((?:[A-Z][a-z]+)(?: [A-Z][a-z]+)*\)\s*$")
+
+
+# companies excluded from the renaming: their Paysage records (often imported from ROR) describe the group, whereas
+# the applicants are precise legal entities ("F. Hoffmann-La Roche AG" would have become "Roche",
+# "BASF Beauty Care Solutions France SAS" "BASF")
+RE_COMPANY_CATEGORY = re.compile(r"(?i)entreprise|start-up|incubateur")
+
+
+def foreign_usual_names(path: str) -> dict:
+    """id_paysage -> usual (French) name of the structures located outside France, without the country
+    parenthesis; universities, research organisations, foundations... (not the companies)"""
+    names = {}
+    with open(path, "r") as f:
+        for line in f:
+            struct = json.loads(line)
+            iso3 = (struct.get("currentLocalisation") or {}).get("iso3")
+            name = (struct.get("currentName") or {}).get("usualName")
+            category = (struct.get("category") or {}).get("usualNameFr") or ""
+            if RE_COMPANY_CATEGORY.search(category):
+                continue
+            if iso3 and iso3 != "FRA" and isinstance(name, str) and name.strip():
+                names[struct.get("id")] = RE_FINAL_COUNTRY.sub("", name).strip() or name.strip()
+    return names
+
+
+def name_foreign_structures(df: pd.DataFrame, names: dict) -> pd.DataFrame:
+    """
+    legal entities attached to a foreign Paysage structure: a single harmonized name, the Paysage usual name
+    ("Conseil national de la recherche" for all the spellings of the Consiglio Nazionale delle Ricerche)
+    """
+    if not names:
+        return df
+    targets = (df["type"] == "pm") & df["id_paysage"].isin(names.keys())
+    new = df.loc[targets, "id_paysage"].map(names)
+    changed = targets & (df["name_harmonized"] != df["id_paysage"].map(names))
+    df.loc[targets, "name_harmonized"] = new
+    print(f"   {int(changed.sum())} rows renamed after the Paysage usual name of "
+          f"{df.loc[targets, 'id_paysage'].nunique()} foreign structures", flush=True)
+    return df
 
 
 def _date(value) -> pd.Timestamp:
