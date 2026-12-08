@@ -48,8 +48,8 @@ def geoloc():
     part_adr = part2[(part2['adresse'] != '')][
         ['key_appln_nr_person', 'adr_patstat', 'address', 'city', 'postcode', 'adresse']]
 
-    # a01.save_object(part_adr, 'part_adr.p')
-    # part_adr = a01.load_object('part_adr.p')
+    # a01.save_object(part_adr, 'part_adr.json')
+    # part_adr = a01.load_object('part_adr.json')
     # part_adr = part_adr0.sample(200)
 
     lien_id_adr = part_adr[['key_appln_nr_person', 'adr_patstat', 'address', 'city', 'postcode']].rename(
@@ -76,13 +76,13 @@ def geoloc():
     list_adr_to_geocod = list(set_to_geocode)
 
     adr_geocoded = a01.get_list_geocod_adresses(list_adr_to_geocod)
-    # save_object(adr_geocoded, path_inter + 'liste_adresses_completed2.p')
+    # save_object(adr_geocoded, path_inter + 'liste_adresses_completed2.json')
 
-    a01.save_object(adr_geocoded, 'adr_geocoded.p')
+    a01.save_object(adr_geocoded, 'adr_geocoded.json')
 
     df_adr_geocoded = a01.get_df_from_list_adresses(adr_geocoded)
 
-    # adr_geocoded = load_object(path_final + 'adresses_geocoded.p')
+    # adr_geocoded = load_object(path_final + 'adresses_geocoded.json')
 
     idadr = lien_id_adr[(lien_id_adr['cpville'] != '') | (lien_id_adr['adresse'] != '')]
 

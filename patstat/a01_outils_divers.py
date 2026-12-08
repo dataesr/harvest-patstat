@@ -3,12 +3,11 @@
 
 
 """
-Miscellaneous tools: saving objects (pickle) and processing addresses for geolocation (p09).
+Miscellaneous tools: saving objects (JSON) and processing addresses for geolocation (p09).
 Name-cleaning functions are in patstat.participants.names.
 """
 
 import json
-import pickle
 import re
 
 import pandas as pd
@@ -17,33 +16,32 @@ from patstat import text_functions as tf
 
 
 def save_object(python_object, path):
-    """A function to pickle an object
+    """Saves an object (lists, dicts, strings, numbers) as JSON
 
-    :param python_object: the object one wants to pickle
-    :param path: the path to save to pickle file
+    :param python_object: the object to save
+    :param path: the path of the JSON file
     :type path:str
     :return: None
 
     .. seealso:: load_object()
     """
 
-    with open(path, "wb") as path_to_save:
-        pickle.dump(python_object, path_to_save)
+    with open(path, "w", encoding="utf-8") as path_to_save:
+        json.dump(python_object, path_to_save, ensure_ascii=False)
 
 
 def load_object(path):
-    """A function to unpickle an object
+    """Loads an object saved by save_object()
 
-    :param path: the path where the pickle file is
+    :param path: the path of the JSON file
     :type path:str
-    :return: the pickled object
+    :return: the object
 
     .. seealso:: save_object()
     """
 
-    with open(path, 'rb') as path_to_load:
-        tmp = pickle.load(path_to_load)
-    return tmp
+    with open(path, encoding="utf-8") as path_to_load:
+        return json.load(path_to_load)
 
 
 def transform_address(address):

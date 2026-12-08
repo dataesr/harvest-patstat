@@ -101,9 +101,9 @@ def unzip_inpi():
     except etree.ParseError:
         pass
 
-    a01.save_object(l_objets, os.path.join('list_adress_inpi.p'))
+    a01.save_object(l_objets, os.path.join('list_adress_inpi.json'))
 
-    # list_adress = a01.load_object(os.path.join('list_adress_inpi.p'))
+    # list_adress = a01.load_object(os.path.join('list_adress_inpi.json'))
 
     list_adresses_inpi = []
     for list_brevt_adr in l_objets:
