@@ -5,10 +5,12 @@ Access to token-based (OAuth) and public APIs: token lifetime, HTTP session with
   new one and sends the request again once.
 - create_session: requests.Session that retries network errors and 429 / 5xx responses by itself.
 - download: writes to <file>.part, resumes an interrupted download (Range header if the server accepts it), checks
-  the announced size and the zip, then renames to <file>; a file that is present is therefore complete.
+  the announced size, the SHA-1 checksum if one is given (otherwise the zip), then renames to <file>; a file that is
+  present is therefore complete.
 
 Nothing secret is written to the logs: no token, no credentials, no response body.
 """
+import hashlib
 import os
 import threading
 import time
@@ -120,6 +122,15 @@ def readable_zip(path: str, full: bool = False) -> bool:
         return False
 
 
+def file_sha1(path: str) -> str:
+    """SHA-1 of a file, upper-case hexadecimal (format of the checksums announced by the EPO)"""
+    digest = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest().upper()
+
+
 def _total_size(response: requests.Response, already: int):
     """complete size announced by the server (Content-Range for a 206 response, Content-Length otherwise)"""
     if response.status_code == 206:
@@ -131,11 +142,13 @@ def _total_size(response: requests.Response, already: int):
 
 
 def download(session: requests.Session, tokens, url: str, destination: str, expected_size: int = None,
-             check_zip: bool = True, attempts: int = 5, wait: float = 30, timeout=TIMEOUT) -> str:
+             check_zip: bool = True, attempts: int = 5, wait: float = 30, timeout=TIMEOUT,
+             expected_sha1: str = None) -> str:
     """
     downloads url into destination through destination + ".part"; resumes where the download stopped if the
     server accepts the Range header (otherwise starts again from zero); attempts: number of resumptions after a
-    cut; raises DownloadError if the file stays incomplete or if the zip cannot be read
+    cut; raises DownloadError if the file stays incomplete, if its SHA-1 differs from expected_sha1 or (without
+    expected_sha1) if the zip cannot be read; the .part file is deleted when the checksum or the zip is wrong
     """
     partial = destination + ".part"
     name = os.path.basename(destination)
@@ -180,7 +193,11 @@ def download(session: requests.Session, tokens, url: str, destination: str, expe
         raise DownloadError(f"{name} incomplete: {size}/{total} bytes")
     if not os.path.exists(partial):
         raise DownloadError(f"{name}: nothing was downloaded")
-    if check_zip and not readable_zip(partial, full=True):
+    if expected_sha1:
+        if file_sha1(partial) != expected_sha1.strip().upper():
+            os.remove(partial)
+            raise DownloadError(f"{name}: SHA-1 differs from the announced one, file deleted")
+    elif check_zip and not readable_zip(partial, full=True):
         os.remove(partial)
         raise DownloadError(f"{name}: unreadable zip, file deleted")
     os.replace(partial, destination)

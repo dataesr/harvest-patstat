@@ -5,6 +5,7 @@
 # This script collects PATSTAT Global data from EPO's API, download and write zipped folders
 
 import glob
+import json
 import os
 import re
 import shutil
@@ -95,22 +96,40 @@ def download_write(ed: int, liste: list, folder: str = None):
     # function to dowload, name and write the zipped folders
     ed: edition number
     liste: list of dictionaries with info on the files
-    each file goes through <name>.part and is renamed only once complete and checked; a zip already there and
-    readable is skipped; the token is renewed before it expires and on a 401 response
+    each file goes through <name>.part and is renamed only once complete and checked; a zip already there is kept
+    only if its SHA-1 is the one announced for this delivery (fileChecksum): the zips have the same names from one
+    edition to the next, so a zip left by another edition must not be taken for a file of this one; without
+    checksum, a readable zip is kept; the token is renewed before it expires and on a 401 response
     """
     folder = folder or DATA_PATH
     for item in liste:
         nb = item.get("itemId")
         url = f"{URL_PATSTAT}{URL_LOADING}/delivery/{ed}/file/{nb}/download"
         name = item.get("itemName")
+        checksum = (item.get("fileChecksum") or "").strip().upper() or None
         destination = os.path.join(folder, name)
         if os.path.exists(destination):
-            if api_access.readable_zip(destination):
+            if checksum:
+                if api_access.file_sha1(destination) == checksum:
+                    continue
+                print(f"{name}: SHA-1 differs from delivery {ed} (other edition or damaged file), "
+                      f"downloading it again", flush=True)
+            elif api_access.readable_zip(destination):
                 continue
-            print(f"{name}: incomplete or unreadable zip, downloading it again", flush=True)
+            else:
+                print(f"{name}: incomplete or unreadable zip, downloading it again", flush=True)
             os.remove(destination)
         print(f"{ed} {name}", flush=True)
-        api_access.download(SESSION, TOKENS, url, destination, expected_size=announced_size(item))
+        for attempt in (1, 2):
+            try:
+                api_access.download(SESSION, TOKENS, url, destination, expected_size=announced_size(item),
+                                    expected_sha1=checksum)
+                break
+            except api_access.DownloadError as e:
+                # a .part left by another edition is resumed, then refused by the checksum: start again from zero
+                if attempt == 2:
+                    raise
+                print(f"{e}; new download from zero", flush=True)
     print("All the files have been successfully loaded.", flush=True)
 
 
@@ -141,6 +160,21 @@ def delete_files(pth, reg):
 
 # number of the edition whose files are in DATA_PATH (to resume an interrupted download)
 EDITION_FILE = "patstat_edition_downloaded.txt"
+# delivery downloaded: edition, number of parts of each table, checksums (read by tls_check before p01)
+DELIVERY_FILE = "patstat_delivery.json"
+
+
+def write_delivery(edition, list_files: list, folder: str = None) -> dict:
+    """describes the downloaded delivery: each zip gives one csv once unzipped (dezippage)"""
+    parts = {}
+    for item in list_files:
+        table = re.match(r"(tls\d{3})_", item["itemName"]).group(1)
+        parts[table] = parts.get(table, 0) + 1
+    delivery = {"edition": str(edition), "parts": parts,
+                "files": {item["itemName"]: item.get("fileChecksum") for item in list_files}}
+    with open(os.path.join(folder or DATA_PATH, DELIVERY_FILE), "w") as f:
+        json.dump(delivery, f, indent=1)
+    return delivery
 
 
 def current_edition():
@@ -163,7 +197,7 @@ def harvest_patstat():
     os.chdir(DATA_PATH)
 
     # remove folders and files previous run; if the download of the same edition was interrupted, the zips already
-    # there are kept (download_write skips complete zips and resumes the .part files)
+    # there are kept (download_write keeps the zips whose SHA-1 matches this delivery and resumes the .part files)
     if current_edition() == str(edition):
         print(f"edition {edition} already started: resuming the download", flush=True)
     else:
@@ -171,6 +205,8 @@ def harvest_patstat():
         delete_files(DATA_PATH, r"tls*")
         delete_files(DATA_PATH, r"index_documentation_scripts_PATSTAT_Global_*")
         delete_files(DATA_PATH, r"data_PATSTAT_Global_*")
+        if os.path.exists(os.path.join(DATA_PATH, DELIVERY_FILE)):
+            os.remove(os.path.join(DATA_PATH, DELIVERY_FILE))
         with open(os.path.join(DATA_PATH, EDITION_FILE), "w") as f:
             f.write(str(edition))
 
@@ -180,3 +216,4 @@ def harvest_patstat():
     # # téléchargement et écriture des fichiers zip
     # download and write zipped files
     download_write(edition, list_files)
+    write_delivery(edition, list_files)

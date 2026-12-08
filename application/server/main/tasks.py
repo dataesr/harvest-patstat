@@ -6,7 +6,7 @@ from patstat import collectePatstatCompleteBDDS, dezippage, p01_family_scope, p0
     comp_version, ftp_inpi, p000_lib_cpc, p06b_collecteIdRef, files_dataesr, recreate_partfin_recuperation, p07c, \
     loading_mongo, get_doi_from_npl, get_patent_from_doi, p08, entity_fishing, \
     p09_geoloc, p08b_outils_inpi_adress_api, p08b_familles_ri_file, get_doi_from_patent,\
-    get_publi_from_oa, collectePatstatPreviousTls231, p08c_family_harmonization
+    get_publi_from_oa, collectePatstatPreviousTls231, p08c_family_harmonization, tls_check
 # comp_version_y02y04s,
 from application.server.main.logger import get_logger
 
@@ -126,6 +126,8 @@ def create_task_harvest_patstat():
 
 
 def create_task_p01_p04_patstat():
+    # tables incomplete or from two deliveries (zips of another edition): stop before p01
+    tls_check.require_complete_tables(DATA_PATH)
     p01_family_scope.get_patentscope()
     logger.debug("p01: success")
     p02_titles_abstracts.tit_abst()

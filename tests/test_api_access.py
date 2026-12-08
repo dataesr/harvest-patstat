@@ -1,4 +1,5 @@
 """Tests of patstat.api_access against a fake local API (expiring tokens, cuts, resumption with Range)."""
+import hashlib
 import io
 import json
 import os
@@ -236,3 +237,19 @@ def test_harvest_patstat_keeps_zips_of_the_same_edition(content, tmp_path, monke
     bdds.harvest_patstat()  # other edition: deletion
     assert not (tmp_path / "tls201_part01.zip").exists()
     assert len(calls) == 3
+
+
+def test_sha1_checked(content, tmp_path):
+    api = FakeAPI(content)
+    try:
+        g = api_access.TokenManager(api.fetch)
+        good = str(tmp_path / "good.zip")
+        api_access.download(_session(), g, api.url, good, wait=0,
+                            expected_sha1=hashlib.sha1(content).hexdigest().lower())
+        assert api_access.file_sha1(good) == hashlib.sha1(content).hexdigest().upper()
+        bad = str(tmp_path / "bad.zip")
+        with pytest.raises(api_access.DownloadError, match="SHA-1"):
+            api_access.download(_session(), g, api.url, bad, wait=0, expected_sha1="0" * 40)
+        assert not os.path.exists(bad) and not os.path.exists(bad + ".part")
+    finally:
+        api.close()
