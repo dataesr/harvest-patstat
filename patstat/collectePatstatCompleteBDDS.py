@@ -89,6 +89,33 @@ def announced_size(item: dict):
     return None
 
 
+def download_checked(url: str, destination: str, item: dict, checksum: str = None, attempts: int = 3):
+    """
+    downloads a zip (complete and readable) and compares its SHA-1 with the announced one; on a difference, the file
+    is downloaded again from zero (a .part left by another edition may have been resumed); if the server sends the
+    same file twice, the announced checksum is wrong (EPO side): the file is kept with a warning and its SHA-1 is
+    returned; raises DownloadError if the downloads keep differing
+    """
+    name = os.path.basename(destination)
+    previous = None
+    for _ in range(attempts):
+        api_access.download(SESSION, TOKENS, url, destination, expected_size=announced_size(item))
+        if not checksum:
+            return None
+        received = api_access.file_sha1(destination)
+        if received == checksum:
+            return None
+        if received == previous:
+            print(f"WARNING {name}: same file received twice with SHA-1 {received}, announced {checksum}; "
+                  f"announced checksum considered wrong, file kept", flush=True)
+            return received
+        print(f"{name}: SHA-1 {received} differs from the announced one {checksum}, new download from zero",
+              flush=True)
+        previous = received
+        os.remove(destination)
+    raise api_access.DownloadError(f"{name}: SHA-1 differs from the announced one after {attempts} downloads")
+
+
 @retry(tries=3, delay=60, backoff=2)
 def download_write(ed: int, liste: list, folder: str = None):
     """
@@ -100,8 +127,10 @@ def download_write(ed: int, liste: list, folder: str = None):
     only if its SHA-1 is the one announced for this delivery (fileChecksum): the zips have the same names from one
     edition to the next, so a zip left by another edition must not be taken for a file of this one; without
     checksum, a readable zip is kept; the token is renewed before it expires and on a 401 response
+    returns the files kept although their SHA-1 differs from the announced one (see download_checked)
     """
     folder = folder or DATA_PATH
+    mismatches = {}
     for item in liste:
         nb = item.get("itemId")
         url = f"{URL_PATSTAT}{URL_LOADING}/delivery/{ed}/file/{nb}/download"
@@ -120,17 +149,11 @@ def download_write(ed: int, liste: list, folder: str = None):
                 print(f"{name}: incomplete or unreadable zip, downloading it again", flush=True)
             os.remove(destination)
         print(f"{ed} {name}", flush=True)
-        for attempt in (1, 2):
-            try:
-                api_access.download(SESSION, TOKENS, url, destination, expected_size=announced_size(item),
-                                    expected_sha1=checksum)
-                break
-            except api_access.DownloadError as e:
-                # a .part left by another edition is resumed, then refused by the checksum: start again from zero
-                if attempt == 2:
-                    raise
-                print(f"{e}; new download from zero", flush=True)
+        received = download_checked(url, destination, item, checksum)
+        if received:
+            mismatches[name] = {"announced": checksum, "received": received}
     print("All the files have been successfully loaded.", flush=True)
+    return mismatches
 
 
 def delete_folders(pth, reg, reg2):
@@ -164,14 +187,16 @@ EDITION_FILE = "patstat_edition_downloaded.txt"
 DELIVERY_FILE = "patstat_delivery.json"
 
 
-def write_delivery(edition, list_files: list, folder: str = None) -> dict:
-    """describes the downloaded delivery: each zip gives one csv once unzipped (dezippage)"""
+def write_delivery(edition, list_files: list, folder: str = None, mismatches: dict = None) -> dict:
+    """describes the downloaded delivery: each zip gives one csv once unzipped (dezippage); mismatches: files kept
+    although their SHA-1 differs from the announced one"""
     parts = {}
     for item in list_files:
         table = re.match(r"(tls\d{3})_", item["itemName"]).group(1)
         parts[table] = parts.get(table, 0) + 1
     delivery = {"edition": str(edition), "parts": parts,
-                "files": {item["itemName"]: item.get("fileChecksum") for item in list_files}}
+                "files": {item["itemName"]: item.get("fileChecksum") for item in list_files},
+                "checksum_mismatches": mismatches or {}}
     with open(os.path.join(folder or DATA_PATH, DELIVERY_FILE), "w") as f:
         json.dump(delivery, f, indent=1)
     return delivery
@@ -215,5 +240,5 @@ def harvest_patstat():
 
     # # téléchargement et écriture des fichiers zip
     # download and write zipped files
-    download_write(edition, list_files)
-    write_delivery(edition, list_files)
+    mismatches = download_write(edition, list_files)
+    write_delivery(edition, list_files, mismatches=mismatches)
