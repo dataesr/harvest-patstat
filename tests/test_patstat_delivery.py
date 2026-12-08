@@ -14,16 +14,20 @@ def _sha1(data: bytes) -> str:
 
 @pytest.fixture
 def fake_download(monkeypatch):
-    """api_access.download replaced: writes, at each call, the next content of the list given for the file"""
+    """api_access.download replaced: writes, at each call, the next content of the list given for the file, and
+    refuses it as the real download does when its SHA-1 is not the expected one"""
     calls = []
     served = {}
 
-    def download(session, tokens, url, destination, expected_size=None, **kw):
+    def download(session, tokens, url, destination, expected_size=None, expected_sha1=None, **kw):
         name = os.path.basename(destination)
         calls.append(name)
         contents = served[name]
+        data = contents.pop(0) if len(contents) > 1 else contents[0]
+        if expected_sha1 and _sha1(data) != expected_sha1:
+            raise api_access.DownloadError(f"{name}: SHA-1 differs from the announced one, file deleted")
         with open(destination, "wb") as f:
-            f.write(contents.pop(0) if len(contents) > 1 else contents[0])
+            f.write(data)
         return destination
 
     monkeypatch.setattr(collect.api_access, "download", download)
@@ -41,7 +45,7 @@ def test_zip_of_another_edition_downloaded_again(tmp_path, fake_download):
     # same names as the delivery: one zip left by another edition, one already downloaded for this one
     (tmp_path / "tls207_pers_appln_part01.zip").write_bytes(b"autumn")
     (tmp_path / "tls203_appln_abstr_part01.zip").write_bytes(b"abstracts")
-    assert collect.download_write(3325, items, str(tmp_path)) == {}
+    collect.download_write(3325, items, str(tmp_path))
     assert calls == ["tls207_pers_appln_part01.zip"]
     assert (tmp_path / "tls207_pers_appln_part01.zip").read_bytes() == b"spring"
 
@@ -50,29 +54,18 @@ def test_wrong_first_download_then_right_one(tmp_path, fake_download):
     # e.g. a .part of another edition resumed: the second download, from zero, is the right one
     calls, served = fake_download
     served["tls201_appln_part01.zip"] = [b"mixed", b"x"]
-    assert collect.download_write(3325, [_item("tls201_appln_part01.zip", b"x")], str(tmp_path)) == {}
+    collect.download_write(3325, [_item("tls201_appln_part01.zip", b"x")], str(tmp_path))
     assert calls == ["tls201_appln_part01.zip"] * 2
 
 
-def test_announced_checksum_wrong_file_kept(tmp_path, fake_download, capsys):
-    # the server always sends the same file, whose SHA-1 is not the announced one
+def test_server_sending_another_edition_stops_the_download(tmp_path, fake_download):
+    # the EPO server sent the Autumn 2026 files under the Spring 2026 delivery: always refused
     calls, served = fake_download
-    served["tls902_ipc_nace2_part01.zip"] = [b"updated by the EPO"]
-    mismatches = collect.download_write(3325, [_item("tls902_ipc_nace2_part01.zip", b"old")], str(tmp_path))
-    assert calls == ["tls902_ipc_nace2_part01.zip"] * 2
-    assert mismatches == {"tls902_ipc_nace2_part01.zip": {"announced": _sha1(b"old"),
-                                                          "received": _sha1(b"updated by the EPO")}}
-    assert (tmp_path / "tls902_ipc_nace2_part01.zip").read_bytes() == b"updated by the EPO"
-    assert "announced checksum considered wrong" in capsys.readouterr().out
-
-
-def test_downloads_always_different_refused(tmp_path, fake_download):
-    calls, served = fake_download
-    served["tls203_appln_abstr_part01.zip"] = [b"a", b"b", b"c", b"d"]
-    with pytest.raises(api_access.DownloadError, match="after 3 downloads"):
-        collect.download_checked("u", str(tmp_path / "tls203_appln_abstr_part01.zip"),
-                                 _item("tls203_appln_abstr_part01.zip", b"x"), _sha1(b"x"))
-    assert not (tmp_path / "tls203_appln_abstr_part01.zip").exists()
+    served["tls203_appln_abstr_part04.zip"] = [b"autumn content"]
+    with pytest.raises(api_access.DownloadError, match="SHA-1"):
+        collect.download_write.__wrapped__(3325, [_item("tls203_appln_abstr_part04.zip", b"spring content")],
+                                           str(tmp_path))
+    assert not (tmp_path / "tls203_appln_abstr_part04.zip").exists()
 
 
 def test_without_checksum_readable_zip_kept(tmp_path, fake_download, monkeypatch):
@@ -87,9 +80,8 @@ def test_write_delivery(tmp_path):
     items = [{"itemName": "tls203_appln_abstr_part01.zip", "fileChecksum": "A"},
              {"itemName": "tls203_appln_abstr_part02.zip", "fileChecksum": "B"},
              {"itemName": "tls207_pers_appln_part01.zip", "fileChecksum": "C"}]
-    collect.write_delivery(3325, items, str(tmp_path), mismatches={"x.zip": {"announced": "A", "received": "B"}})
+    collect.write_delivery(3325, items, str(tmp_path))
     d = json.loads((tmp_path / collect.DELIVERY_FILE).read_text())
-    assert d["checksum_mismatches"] == {"x.zip": {"announced": "A", "received": "B"}}
     assert d["edition"] == "3325" and d["parts"] == {"tls203": 2, "tls207": 1}
     assert collect.DELIVERY_FILE == tls_check.DELIVERY_FILE and collect.EDITION_FILE == tls_check.EDITION_FILE
 
