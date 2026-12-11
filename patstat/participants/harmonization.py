@@ -40,7 +40,11 @@ vals = values, separated by |): applied before any processing, they take precede
   and are grouped; two different manually corrected names are never merged;
 - the manually corrected name becomes the reference name of the cluster;
 - manually corrected identifiers are the only donors of the cluster when they exist,
-  and a manually cleared cell is not filled again.
+  and a manually cleared cell is not filled again;
+- a manually cleared identifier (siren, id_paysage, idref, ror, grid) means that the participant has none: at the
+  end of the harmonization, it is removed from the other rows of the cluster (ids_refused: idref:manual_empty=...),
+  with the siret starting with a removed siren, unless another correction of the cluster gives a value; the removed
+  values are written to ids_removed_manual_empty.csv for checking.
 
 Paysage successions: when several records with the same name follow one another (Université Grenoble Alpes COMUE,
 2016, then EPE in 2020; Université Paris-Saclay COMUE then EPE...), each row receives the record valid at the
@@ -80,7 +84,7 @@ from patstat.participants.exclusions import exclude_offices
 from patstat.participants.names import normalize_pm, normalize_pp
 from patstat.participants.paysage import load_paysage, load_affiliations, load_successions, date_successions, attach, \
     foreign_usual_names, name_foreign_structures
-from patstat.participants.propagation import propagate_family, propagate_global
+from patstat.participants.propagation import apply_manual_empty, propagate_family, propagate_global
 from patstat.participants.reference import reference_name
 from patstat.participants.clustering import prepare, cluster
 from patstat.participants.sirene import load_denominations, denomination_at_date, standardize_names
@@ -224,6 +228,11 @@ def harmonize(part: pd.DataFrame, paysage_path: str = None, corrections_path=Non
               flush=True)
     else:
         print(f"7: Sirene history not found ({sirene_path}), step skipped", flush=True)
+    # last: a manually emptied identifier wins over the values carried by the other rows of the cluster
+    df, manual_empty = apply_manual_empty(df)
+    print(f"8: identifiers emptied by a manual correction: {len(manual_empty)} values removed from "
+          f"{manual_empty['cluster_id'].nunique()} clusters ({(manual_empty['origin'] == 'original').sum()} original)",
+          flush=True)
     print(f"end of the harmonization ({time.time() - start:.0f} s)", flush=True)
     df["manual_correction"] = df["manual_correction"].str.strip("|")
     df = df.drop(columns=["role_applt", "role_invt", "translit", "cyrillic", "multiple", "key_name", "link_name",
@@ -232,6 +241,7 @@ def harmonize(part: pd.DataFrame, paysage_path: str = None, corrections_path=Non
     # manually corrected cells that differ from the reference of their cluster (to be fixed in the file)
     df.attrs["manual_gaps"] = manual_gaps
     df.attrs["excluded_rows"] = excluded_rows
+    df.attrs["manual_empty"] = manual_empty
     return df, family_conflicts, global_conflicts
 
 

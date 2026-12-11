@@ -50,10 +50,14 @@ def get_harmonization():
     if "manual_gaps" in part_harmo.attrs:
         part_harmo.attrs["manual_gaps"].to_csv(os.path.join(DATA_PATH, "manual_gaps_clusters.csv"), sep="|",
                                                encoding="utf-8", index=False)
+    if "manual_empty" in part_harmo.attrs:
+        part_harmo.attrs["manual_empty"].to_csv(os.path.join(DATA_PATH, "ids_removed_manual_empty.csv"), sep="|",
+                                                encoding="utf-8", index=False)
     if "excluded_rows" in part_harmo.attrs:
         part_harmo.attrs["excluded_rows"].to_csv(os.path.join(DATA_PATH, "excluded_rows.csv"), sep="|",
                                                  encoding="utf-8", index=False)
     from utils import swift  # local import: the library stays usable without Swift
-    for file in ["part_p08_harmonise.csv", "conflits_ids_famille.csv", "conflits_ids_globaux.csv"]:
+    for file in ["part_p08_harmonise.csv", "conflits_ids_famille.csv", "conflits_ids_globaux.csv",
+                 "ids_removed_manual_empty.csv"]:
         swift.upload_object("patstat", file)
     return part_harmo, family_conflicts, global_conflicts

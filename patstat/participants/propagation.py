@@ -130,6 +130,49 @@ def propagate_family(df: pd.DataFrame) -> tuple:
     return _fill(df, "cluster_id", ID_COLS + ATTR_COLS, "family", donors=df["consistent"])
 
 
+# identifiers for which a cell emptied by a manual correction means "the participant has none"
+MANUAL_EMPTY_COLS = ID_COLS
+
+
+def apply_manual_empty(df: pd.DataFrame, columns: list = None) -> tuple:
+    """
+    a cell emptied by a manual correction means that the participant has no such identifier: the value is removed
+    from the other rows of its cluster (added by p08c or original), unless a row of the cluster carries a manually
+    corrected value for this column (contradictory corrections: nothing is changed);
+    each removal is recorded in ids_refused (idref:manual_empty=<value>|) and returned for checking
+    (key_appln_nr_person, cluster_id, column, value, origin = p08c / original); a removed siren also removes the
+    siret of the row that starts with it
+    """
+    columns = [c for c in (MANUAL_EMPTY_COLS if columns is None else columns) if c in df.columns]
+    removed = []
+    for col in columns:
+        manual = _manual(df, col)
+        emptied = set(df.loc[manual & df[col].isna(), "cluster_id"])
+        corrected = set(df.loc[manual & df[col].notna(), "cluster_id"])
+        target = df["cluster_id"].isin(emptied - corrected) & df[col].notna() & ~manual
+        if not target.any():
+            continue
+        rows = df.loc[target, ["key_appln_nr_person", "cluster_id", col]].rename(columns={col: "value"})
+        rows.insert(2, "column", col)
+        rows["origin"] = np.where(df.loc[target, "ids_added"].str.contains(f"{col}:", regex=False), "p08c",
+                                  "original")
+        removed.append(rows)
+        if col == "siren" and "siret" in df.columns:
+            siret = target & (df["siret"].fillna("").str[:9] == df["siren"].fillna("#"))
+            if siret.any():
+                extra = df.loc[siret, ["key_appln_nr_person", "cluster_id", "siret"]].rename(columns={"siret": "value"})
+                extra.insert(2, "column", "siret")
+                extra["origin"] = rows.loc[siret[siret].index, "origin"].values
+                removed.append(extra)
+                df.loc[siret, "siret"] = np.nan
+        df.loc[target, "ids_refused"] += col + ":manual_empty=" + df.loc[target, col] + "|"
+        df.loc[target, "ids_added"] = df.loc[target, "ids_added"].str.replace(rf"{col}:[^|]*\|", "", regex=True)
+        df.loc[target, col] = np.nan
+    removed = pd.concat(removed, ignore_index=True) if removed else pd.DataFrame(
+        columns=["key_appln_nr_person", "cluster_id", "column", "value", "origin"])
+    return df, removed
+
+
 # minimum length (normalized name) of a Paysage other name used to assign an id_paysage
 OTHER_NAME_LENGTH = 6
 
