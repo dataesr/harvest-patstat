@@ -35,3 +35,4 @@ segments/
 patstat/p05.py
 patstat/p05_creat_participants.py
 REFACTORING.md
+scripts/check_datasets_mode_emploi.md
